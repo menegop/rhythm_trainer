@@ -54,15 +54,16 @@ h1 {
   padding: 14px;
 }
 
+
 .controls {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ctrlline {
   display: grid;
-  gap: 10px;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 12px;
   align-items: center;
 }
 
@@ -346,6 +347,21 @@ button:disabled {
   background: rgba(93, 214, 255, 0.06);
 }
 
+.noteStripTrack.trashArmed {
+  border-color: var(--bad);
+}
+
+.noteStripDeleteHint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--bad);
+  pointer-events: none;
+}
+
 .noteStripTrack .noteStripEmpty {
   position: absolute;
   inset: 0;
@@ -382,9 +398,10 @@ button:disabled {
   background: rgba(46, 229, 157, 0.12);
 }
 
-.noteStripItem.selected {
-  border-color: rgba(93, 214, 255, 0.6);
-  background: rgba(93, 214, 255, 0.10);
+.noteStripItem.deleting {
+  border-color: var(--bad);
+  outline: 2px solid var(--bad);
+  opacity: 0.85;
 }
 
 .noteStripGlyph {
@@ -396,16 +413,149 @@ button:disabled {
   white-space: nowrap;
 }
 
-.noteEdit {
-  margin-top: 10px;
+
+/* Staff tabs + per-hand header */
+.staffTabs {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  align-items: flex-end;
+  margin-top: 8px;
 }
 
-.noteEdit select {
-  min-width: 120px;
+.staffTab {
+  display: grid;
+  gap: 10px;
+}
+
+.staffHeader {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 12px;
+}
+
+.staffControls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-self: end;
+}
+
+.staffControls button {
+  padding: 6px 10px;
+  min-width: 40px;
+}
+
+.staffSliderRow {
+  margin: -2px 0 10px;
+}
+
+.staffSliderRow label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  opacity: 0.95;
+}
+
+.staffClef {
+  font-size: 34px;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.staffTime {
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: 0.2px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.staffParams {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .staffHeader {
+    grid-template-columns: auto auto;
+    grid-template-rows: auto auto;
+  }
+  .staffControls {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .staffParams {
+    grid-column: 1 / -1;
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Rhythm library */
+.rhythmLib {
+  display: grid;
+  gap: 10px;
+}
+
+.rhythmSection {
+  display: grid;
+  gap: 8px;
+}
+
+.rhythmSave {
+  display: grid;
+  gap: 10px;
+}
+
+.rhythmList {
+  display: grid;
+  gap: 8px;
+}
+
+.rhythmItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.rhythmMain {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rhythmName {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rhythmMeta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.rhythmActions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 .partitionLegend {

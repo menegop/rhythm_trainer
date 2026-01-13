@@ -5,19 +5,71 @@ import "./App.css";
 // Data model
 // ============================
 const NOTE_LIBRARY = [
-  { id: "whole", name: "Semibreve", beats: 4, label: "4 beat" },
-  { id: "half", name: "Minima", beats: 2, label: "2 beat" },
-  { id: "quarter", name: "Semiminima", beats: 1, label: "1 beat" },
-  { id: "eighth", name: "Croma", beats: 0.5, label: "0.5 beat" },
-  { id: "sixteenth", name: "Semicroma", beats: 0.25, label: "0.25 beat" },
-  { id: "half_d", name: "Minima puntata", beats: 3, label: "3 beat (×1.5)" },
-  { id: "q_d", name: "Semiminima puntata", beats: 1.5, label: "1.5 beat (×1.5)" },
-  { id: "e_d", name: "Croma puntata", beats: 0.75, label: "0.75 beat (×1.5)" },
+  { id: "whole", name: "Whole note", beats: 4, label: "4 beats" },
+  { id: "half", name: "Half note", beats: 2, label: "2 beats" },
+  { id: "quarter", name: "Quarter note", beats: 1, label: "1 beat" },
+  { id: "eighth", name: "Eighth note", beats: 0.5, label: "0.5 beat" },
+  { id: "sixteenth", name: "Sixteenth note", beats: 0.25, label: "0.25 beat" },
+  { id: "half_d", name: "Dotted half note", beats: 3, label: "3 beats (×1.5)" },
+  { id: "q_d", name: "Dotted quarter note", beats: 1.5, label: "1.5 beats (×1.5)" },
+  { id: "e_d", name: "Dotted eighth note", beats: 0.75, label: "0.75 beat (×1.5)" },
+
+  // Rests (silences)
+  { id: "rest_whole", name: "Whole rest", beats: 4, label: "Rest · 4 beats" },
+  { id: "rest_half", name: "Half rest", beats: 2, label: "Rest · 2 beats" },
+  { id: "rest_quarter", name: "Quarter rest", beats: 1, label: "Rest · 1 beat" },
+  { id: "rest_eighth", name: "Eighth rest", beats: 0.5, label: "Rest · 0.5 beat" },
+  { id: "rest_sixteenth", name: "Sixteenth rest", beats: 0.25, label: "Rest · 0.25 beat" },
 ];
+
+const RHYTHM_STORAGE_KEY = "rtmtrn.rhythms.v1";
+
+const RHYTHM_PRESETS = [
+  {
+    id: "preset_quarters_4_4",
+    name: "4/4 — 4× ♩ (RH)",
+    beatsPerBar: 4,
+    seqR: ["quarter", "quarter", "quarter", "quarter"],
+    seqL: [],
+  },
+  {
+    id: "preset_eighths_4_4",
+    name: "4/4 — 8× ♪ (RH)",
+    beatsPerBar: 4,
+    seqR: Array.from({ length: 8 }).map(() => "eighth"),
+    seqL: [],
+  },
+  {
+    id: "preset_mixed_4_4",
+    name: "4/4 — ♩ + ♪ + ♪ + ♩ (RH)",
+    beatsPerBar: 4,
+    seqR: ["quarter", "eighth", "eighth", "quarter"],
+    seqL: [],
+  },
+  {
+    id: "preset_sixteenths_4_4",
+    name: "4/4 — 16× 𝅘𝅥𝅯 (LH)",
+    beatsPerBar: 4,
+    seqR: [],
+    seqL: Array.from({ length: 16 }).map(() => "sixteenth"),
+  },
+  {
+    id: "preset_both_4_4",
+    name: "4/4 — RH quarters + LH halves",
+    beatsPerBar: 4,
+    seqR: ["quarter", "quarter", "quarter", "quarter"],
+    seqL: ["half", "half"],
+  },
+];
+
+function isRestId(noteId) {
+  return String(noteId || "").startsWith("rest_");
+}
 
 function noteGlyphFromId(noteId) {
   // Unicode musical symbols (best-effort across platforms)
   // whole: 𝅝  half: 𝅗𝅥  quarter: ♩  eighth: ♪  sixteenth: 𝅘𝅥𝅯
+  // rests: whole 𝄻  half 𝄼  quarter 𝄽  eighth 𝄾  sixteenth 𝄿
   const dot = "·";
 
   switch (noteId) {
@@ -37,6 +89,16 @@ function noteGlyphFromId(noteId) {
       return `♩${dot}`;
     case "e_d":
       return `♪${dot}`;
+    case "rest_whole":
+      return "𝄻";
+    case "rest_half":
+      return "𝄼";
+    case "rest_quarter":
+      return "𝄽";
+    case "rest_eighth":
+      return "𝄾";
+    case "rest_sixteenth":
+      return "𝄿";
     default:
       return "♪";
   }
@@ -83,6 +145,21 @@ function getCssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+function safeParseJson(value, fallback) {
+  try {
+    const cleaned =
+      typeof value === "string"
+        ? value
+            .replace(/^\uFEFF/, "") // strip UTF-8 BOM
+            .trim()
+        : value;
+    const parsed = JSON.parse(cleaned);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 // ============================
 // Timing / scoring constants
 // ============================
@@ -99,15 +176,205 @@ export default function App() {
   // --- user controls
   const [bps, setBps] = useState(2); // beats per second
   const [vol, setVol] = useState(0.6);
-  const [noteVol, setNoteVol] = useState(0.6);
-  const [toneHz, setToneHz] = useState(440);
+  const [noteVolR, setNoteVolR] = useState(0.7);
+  const [noteVolL, setNoteVolL] = useState(0.7);
+  const [toneHzR, setToneHzR] = useState(660);
+  const [toneHzL, setToneHzL] = useState(330);
   const [beatsPerBar, setBeatsPerBar] = useState(4); // e.g. 4/4, 3/4 (denominator fixed to 4)
   const [loop, setLoop] = useState(true);
   const [metronome, setMetronome] = useState(true);
 
-  // --- sequence
-  const [seqR, setSeqR] = useState([]); // mano destra (chiave di sol)
-  const [seqL, setSeqL] = useState([]); // mano sinistra (chiave di basso)
+  // --- rhythm library
+  const [rhythmName, setRhythmName] = useState("");
+  const savedRhythmsStorageOkRef = useRef(true);
+  const [savedRhythms, setSavedRhythms] = useState(() => {
+    const raw = window.localStorage?.getItem(RHYTHM_STORAGE_KEY);
+    if (!raw) {
+      savedRhythmsStorageOkRef.current = true;
+      return [];
+    }
+    try {
+      const parsed = safeParseJson(raw, []);
+      const list = Array.isArray(parsed) ? parsed : [];
+      savedRhythmsStorageOkRef.current = Array.isArray(parsed);
+      return list;
+    } catch {
+      // If storage is corrupted/unreadable, avoid overwriting it with []
+      savedRhythmsStorageOkRef.current = false;
+      return [];
+    }
+  }); // {id,name,beatsPerBar,seqR,seqL,createdAt}
+
+  const defById = useMemo(() => {
+    const m = new Map();
+    for (const n of NOTE_LIBRARY) m.set(n.id, n);
+    return m;
+  }, []);
+
+  const buildSeqFromIds = useCallback(
+    (ids) => {
+      const arr = Array.isArray(ids) ? ids : [];
+      const out = [];
+      for (const noteId of arr) {
+        const def = defById.get(noteId);
+        if (!def) continue;
+        out.push({ uid: uid(), id: def.id, name: def.name, beats: def.beats });
+      }
+      return out;
+    },
+    [defById]
+  );
+
+  useEffect(() => {
+    if (!savedRhythmsStorageOkRef.current) return;
+    try {
+      window.localStorage?.setItem(RHYTHM_STORAGE_KEY, JSON.stringify(savedRhythms));
+    } catch {
+      // ignore quota / privacy mode
+    }
+  }, [savedRhythms]);
+
+  function normalizeStoredRhythm(r) {
+    if (!r || typeof r !== "object") return null;
+    const name = String(r.name || "").trim();
+    if (!name) return null;
+
+    const bpb = Math.max(1, Math.floor(r.beatsPerBar || 4));
+
+    // Prefer compact arrays of note ids. Accept legacy shapes.
+    const seqRIds = Array.isArray(r.seqR) ? r.seqR : Array.isArray(r.right) ? r.right : [];
+    const seqLIds = Array.isArray(r.seqL) ? r.seqL : Array.isArray(r.left) ? r.left : [];
+
+    return {
+      id: String(r.id || uid()),
+      name,
+      beatsPerBar: bpb,
+      seqR: seqRIds,
+      seqL: seqLIds,
+      createdAt: Number(r.createdAt || Date.now()),
+    };
+  }
+
+  function loadRhythm(rhythm) {
+    const r = normalizeStoredRhythm(rhythm);
+    if (!r) return;
+    if (isPlaying) return;
+
+    setBeatsPerBar(r.beatsPerBar);
+    setSeqR(buildSeqFromIds(r.seqR));
+    setSeqL(buildSeqFromIds(r.seqL));
+  }
+
+  function exportCurrentPartitionJson() {
+    if (isPlaying) return;
+
+    const snapshot = {
+      version: 1,
+      beatsPerBar: Math.max(1, Math.floor(beatsPerBar || 4)),
+      seqR: seqR.map((x) => x.id).filter(Boolean),
+      seqL: seqL.map((x) => x.id).filter(Boolean),
+      exportedAt: new Date().toISOString(),
+    };
+
+    const json = JSON.stringify(snapshot, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rtmtrn-partition-${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    URL.revokeObjectURL(url);
+
+    setJsonIoMsg("Exported JSON.");
+  }
+
+  function importPartitionObject(obj) {
+    if (!obj || typeof obj !== "object") return false;
+
+    const bpb = Math.max(1, Math.floor(obj.beatsPerBar || obj.timeSig || 4));
+    const seqRRaw = Array.isArray(obj.seqR)
+      ? obj.seqR
+      : Array.isArray(obj.right)
+        ? obj.right
+        : Array.isArray(obj.seqRight)
+          ? obj.seqRight
+          : [];
+    const seqLRaw = Array.isArray(obj.seqL)
+      ? obj.seqL
+      : Array.isArray(obj.left)
+        ? obj.left
+        : Array.isArray(obj.seqLeft)
+          ? obj.seqLeft
+          : [];
+
+    const normIds = (arr) =>
+      (Array.isArray(arr) ? arr : [])
+        .map((x) => {
+          if (typeof x === "string") return x;
+          if (x && typeof x === "object" && typeof x.id === "string") return x.id;
+          return null;
+        })
+        .filter(Boolean);
+
+    setBeatsPerBar(bpb);
+    setSeqR(buildSeqFromIds(normIds(seqRRaw)));
+    setSeqL(buildSeqFromIds(normIds(seqLRaw)));
+    return true;
+  }
+
+  async function onImportJsonFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (isPlaying) return;
+
+    setJsonIoMsg("");
+
+    try {
+      const text = await file.text();
+      const parsed = safeParseJson(text, null);
+      if (!parsed) {
+        setJsonIoMsg("Import failed: invalid JSON.");
+        return;
+      }
+
+      const ok = importPartitionObject(parsed);
+      setJsonIoMsg(ok ? "Imported." : "Import failed: unsupported format.");
+    } catch {
+      setJsonIoMsg("Import failed.");
+    }
+  }
+
+  function saveCurrentRhythm() {
+    const name = rhythmName.trim();
+    if (!name) return;
+    if (seqR.length === 0 && seqL.length === 0) return;
+    if (isPlaying) return;
+
+    const snapshot = {
+      id: uid(),
+      name,
+      beatsPerBar: Math.max(1, Math.floor(beatsPerBar || 4)),
+      seqR: seqR.map((x) => x.id).filter(Boolean),
+      seqL: seqL.map((x) => x.id).filter(Boolean),
+      createdAt: Date.now(),
+    };
+
+    setSavedRhythms((prev) => [snapshot, ...prev]);
+    setRhythmName("");
+  }
+
+  function deleteSavedRhythm(rhythmId) {
+    setSavedRhythms((prev) => prev.filter((r) => String(r.id) !== String(rhythmId)));
+  }
+
+  // --- sequences
+  const [seqR, setSeqR] = useState([]); // right hand (treble clef)
+  const [seqL, setSeqL] = useState([]); // left hand (bass clef)
 
   const totalBeatsR = useMemo(() => seqR.reduce((a, s) => a + s.beats, 0), [seqR]);
   const totalBeatsL = useMemo(() => seqL.reduce((a, s) => a + s.beats, 0), [seqL]);
@@ -121,12 +388,23 @@ export default function App() {
   const [tapOutR, setTapOutR] = useState("—");
   const [playingUidL, setPlayingUidL] = useState(null);
   const [playingUidR, setPlayingUidR] = useState(null);
-  const [selectedUidL, setSelectedUidL] = useState(null);
-  const [selectedUidR, setSelectedUidR] = useState(null);
 
   // --- drag UI
   const [dropOverR, setDropOverR] = useState(false);
   const [dropOverL, setDropOverL] = useState(false);
+
+  const [dragState, setDragState] = useState(null); // { hand: 'R'|'L', uid: string, willDelete: boolean }
+  const dragStateRef = useRef(null);
+  const didDropOnStaffRef = useRef(false);
+  const lastDragPosRef = useRef({ x: null, y: null });
+
+  const [showRhVol, setShowRhVol] = useState(false);
+  const [showRhPitch, setShowRhPitch] = useState(false);
+  const [showLhVol, setShowLhVol] = useState(false);
+  const [showLhPitch, setShowLhPitch] = useState(false);
+
+  const importJsonInputRef = useRef(null);
+  const [jsonIoMsg, setJsonIoMsg] = useState("");
 
   // ============================
   // Audio + scheduler refs (kept out of React state on purpose)
@@ -156,8 +434,10 @@ export default function App() {
   const loopRef = useRef(true);
   const secondsPerBeatRef = useRef(0.5);
   const volRef = useRef(0.6);
-  const noteVolRef = useRef(0.6);
-  const toneHzRef = useRef(440);
+  const noteVolRRef = useRef(0.7);
+  const noteVolLRef = useRef(0.7);
+  const toneHzRRef = useRef(660);
+  const toneHzLRef = useRef(330);
   const beatsPerBarRef = useRef(4);
   const seqRRef = useRef([]);
   const seqLRef = useRef([]);
@@ -169,6 +449,9 @@ export default function App() {
   const tapsCanvasRef = useRef(null);
   const cursorCanvasRef = useRef(null);
   const partitionWrapRef = useRef(null);
+
+  const staffTrackRRef = useRef(null);
+  const staffTrackLRef = useRef(null);
 
   const lastCursorXRef = useRef(0);
   const lastClearedXRef = useRef(0);
@@ -224,18 +507,8 @@ export default function App() {
     [durationBeats]
   );
 
-  const layoutR = useMemo(() => layoutForSequence(seqR), [seqR, durationBeats]);
-  const layoutL = useMemo(() => layoutForSequence(seqL), [seqL, durationBeats]);
-
-  const selectedItemR = useMemo(
-    () => seqR.find((x) => x.uid === selectedUidR) || null,
-    [seqR, selectedUidR]
-  );
-
-  const selectedItemL = useMemo(
-    () => seqL.find((x) => x.uid === selectedUidL) || null,
-    [seqL, selectedUidL]
-  );
+  const layoutR = useMemo(() => layoutForSequence(seqR), [seqR, layoutForSequence]);
+  const layoutL = useMemo(() => layoutForSequence(seqL), [seqL, layoutForSequence]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -258,12 +531,20 @@ export default function App() {
   }, [vol]);
 
   useEffect(() => {
-    noteVolRef.current = noteVol;
-  }, [noteVol]);
+    noteVolRRef.current = noteVolR;
+  }, [noteVolR]);
 
   useEffect(() => {
-    toneHzRef.current = toneHz;
-  }, [toneHz]);
+    noteVolLRef.current = noteVolL;
+  }, [noteVolL]);
+
+  useEffect(() => {
+    toneHzRRef.current = toneHzR;
+  }, [toneHzR]);
+
+  useEffect(() => {
+    toneHzLRef.current = toneHzL;
+  }, [toneHzL]);
 
   useEffect(() => {
     beatsPerBarRef.current = Math.max(1, Math.floor(beatsPerBar || 4));
@@ -310,7 +591,7 @@ export default function App() {
     osc.stop(time + 0.04);
   }
 
-  function noteSound(time) {
+  function noteSound(time, freqHz, level) {
     const ctx = audioCtxRef.current;
     if (!ctx) return;
 
@@ -318,10 +599,10 @@ export default function App() {
     const gain = ctx.createGain();
 
     osc.type = "sine";
-    osc.frequency.setValueAtTime(toneHzRef.current, time);
+    osc.frequency.setValueAtTime(Math.max(40, Number(freqHz) || 440), time);
 
     gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.exponentialRampToValueAtTime(0.18 * noteVolRef.current, time + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.18 * Math.max(0, Math.min(1, Number(level) || 0)), time + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.08);
 
     osc.connect(gain).connect(ctx.destination);
@@ -355,7 +636,7 @@ export default function App() {
     let accBeats = 0;
     const onsets = [];
     for (const s of localSequence) {
-      onsets.push(accBeats * secondsPerBeat);
+      if (!isRestId(s?.id)) onsets.push(accBeats * secondsPerBeat);
       accBeats += s.beats;
     }
     return onsets;
@@ -507,8 +788,8 @@ export default function App() {
     const dpr = window.devicePixelRatio || 1;
 
     let color = getCssVar("--bad");
-    if (verdict === "perfetta") color = getCssVar("--ok");
-    else if (verdict === "bene") color = getCssVar("--warn");
+    if (verdict === "perfect") color = getCssVar("--ok");
+    else if (verdict === "good") color = getCssVar("--warn");
 
     const r = Math.max(4, Math.round(dpr * 3));
     ctx.fillStyle = color;
@@ -567,7 +848,11 @@ export default function App() {
     if (!item) return;
 
     qRef.current.push({ time, uid: item.uid });
-    noteSound(time);
+    if (!isRestId(item.id)) {
+      const freq = hand === "L" ? toneHzLRef.current : toneHzRRef.current;
+      const lvl = hand === "L" ? noteVolLRef.current : noteVolRRef.current;
+      noteSound(time, freq, lvl);
+    }
 
     const durSec = item.beats * secondsPerBeatRef.current;
     nextTimeRef.current += durSec;
@@ -736,9 +1021,9 @@ export default function App() {
     const absMs = Math.abs(offsetMs);
 
     let verdict;
-    if (absMs <= PERFECT_MS) verdict = "perfetta";
-    else if (absMs <= GOOD_MS) verdict = "bene";
-    else verdict = offsetMs > 0 ? "ritardo" : "anticipo";
+    if (absMs <= PERFECT_MS) verdict = "perfect";
+    else if (absMs <= GOOD_MS) verdict = "good";
+    else verdict = offsetMs > 0 ? "late" : "early";
 
     return { verdict, offsetMs };
   }
@@ -853,7 +1138,7 @@ export default function App() {
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, metronome, loop, secondsPerBeat, vol, noteVol, toneHz]);
+  }, [isPlaying, metronome, loop, secondsPerBeat, vol, noteVolR, noteVolL, toneHzR, toneHzL]);
 
   // ============================
   // Keyboard shortcuts
@@ -882,7 +1167,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, seqR, seqL, bps, loop, metronome, vol, noteVol, toneHz]);
+  }, [isPlaying, seqR, seqL, bps, loop, metronome, vol, noteVolR, noteVolL, toneHzR, toneHzL]);
 
   // ============================
   // Drag & drop + editing (virtual staff)
@@ -893,6 +1178,12 @@ export default function App() {
 
   function onDragStartStaffItem(e, hand, uid) {
     e.dataTransfer.setData("text/plain", JSON.stringify({ type: "sequence", hand, uid }));
+
+    didDropOnStaffRef.current = false;
+    lastDragPosRef.current = { x: null, y: null };
+    const next = { hand, uid, willDelete: false };
+    dragStateRef.current = next;
+    setDragState(next);
   }
 
   function beatsAtClientX(e) {
@@ -906,12 +1197,54 @@ export default function App() {
   function insertionIndexForBeat(beatPos, seq) {
     let acc = 0;
     for (let i = 0; i < seq.length; i += 1) {
-      const next = acc + (seq[i]?.beats || 0);
-      if (beatPos <= next) return i;
+      const beats = seq[i]?.beats || 0;
+      const next = acc + beats;
+
+      if (beatPos < next) {
+        const within = Math.max(0, beatPos - acc);
+        // Drop on left/right half => insert before/after.
+        if (beats > 0 && within >= beats / 2) return i + 1;
+        return i;
+      }
+
       acc = next;
     }
     return seq.length;
   }
+
+  function shouldDeleteFromDragEnd(hand, clientX, clientY) {
+    if (clientX == null || clientY == null) return false;
+    const el = hand === "L" ? staffTrackLRef.current : staffTrackRRef.current;
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    const margin = 14;
+    if (clientX < rect.left - margin) return true;
+    if (clientX > rect.right + margin) return true;
+    if (clientY < rect.top - margin) return true;
+    if (clientY > rect.bottom + margin) return true;
+    return false;
+  }
+
+  useEffect(() => {
+    if (!dragStateRef.current) return;
+
+    function onDragOver(e) {
+      lastDragPosRef.current = { x: e.clientX, y: e.clientY };
+
+      const st = dragStateRef.current;
+      if (!st) return;
+
+      const willDelete = shouldDeleteFromDragEnd(st.hand, e.clientX, e.clientY);
+      if (willDelete === st.willDelete) return;
+
+      const next = { ...st, willDelete };
+      dragStateRef.current = next;
+      setDragState(next);
+    }
+
+    window.addEventListener("dragover", onDragOver);
+    return () => window.removeEventListener("dragover", onDragOver);
+  }, [dragState?.uid]);
 
   function onStaffDrop(hand, e) {
     e.preventDefault();
@@ -946,6 +1279,12 @@ export default function App() {
       if (payload.hand && payload.hand !== hand) return;
       const draggedUid = payload.uid;
 
+      didDropOnStaffRef.current = true;
+      if (dragStateRef.current?.uid === draggedUid) {
+        dragStateRef.current = null;
+        setDragState(null);
+      }
+
       const setter = hand === "L" ? setSeqL : setSeqR;
       setter((prev) => {
         const fromIdx = prev.findIndex((x) => x.uid === draggedUid);
@@ -966,20 +1305,9 @@ export default function App() {
     setter((prev) => prev.filter((x) => x.uid !== itemUid));
   }
 
-  function updateSeqItem(hand, itemUid, noteId) {
-    const def = NOTE_LIBRARY.find((n) => n.id === noteId);
-    if (!def) return;
-    const setter = hand === "L" ? setSeqL : setSeqR;
-    setter((prev) =>
-      prev.map((x) => (x.uid === itemUid ? { ...x, id: def.id, name: def.name, beats: def.beats } : x))
-    );
-  }
-
   function clearSequence() {
     setSeqR([]);
     setSeqL([]);
-    setSelectedUidR(null);
-    setSelectedUidL(null);
     redrawPartitionBase();
   }
 
@@ -988,14 +1316,14 @@ export default function App() {
   // ============================
   return (
     <div className="wrap">
-      <h1>Trainer ritmo: metronomo + sequenza note (drag & drop) + tap su tastiera</h1>
+      <h1>Rhythm Trainer: metronome + two hands (RH/LH) + keyboard tap</h1>
 
       <div className="row">
         <div className="card">
           <div className="controls">
             <div className="ctrlline">
               <label>
-                Battiti al secondo (BPS) — base: <b>semiminima</b>
+                Beats per second (BPS) — base: <b>quarter note</b>
                 <input
                   type="range"
                   min="0.5"
@@ -1020,10 +1348,10 @@ export default function App() {
                     Beat: <b>{beatOut}</b>
                   </div>
                   <div className="pill">
-                    Tap SX (T): <b>{tapOutL}</b>
+                    Tap LH (T): <b>{tapOutL}</b>
                   </div>
                   <div className="pill">
-                    Tap DX (N): <b>{tapOutR}</b>
+                    Tap RH (N): <b>{tapOutR}</b>
                   </div>
                 </div>
               </div>
@@ -1031,7 +1359,7 @@ export default function App() {
 
             <div className="ctrlline">
               <label>
-                Volume metronomo
+                Metronome volume
                 <input
                   type="range"
                   min="0"
@@ -1041,35 +1369,11 @@ export default function App() {
                   onChange={(e) => setVol(Number(e.target.value))}
                 />
               </label>
-
-              <label>
-                Volume note PC
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={noteVol}
-                  onChange={(e) => setNoteVol(Number(e.target.value))}
-                />
-              </label>
             </div>
 
             <div className="ctrlline">
               <label>
-                Suono nota (Hz)
-                <input
-                  type="range"
-                  min="120"
-                  max="1200"
-                  step="1"
-                  value={toneHz}
-                  onChange={(e) => setToneHz(Number(e.target.value))}
-                />
-              </label>
-
-              <label>
-                Misura (x/4)
+                Time signature (x/4)
                 <input
                   type="number"
                   min="1"
@@ -1094,7 +1398,7 @@ export default function App() {
                 onClick={clearSequence}
                 disabled={isPlaying && (seqR.length > 0 || seqL.length > 0)}
               >
-                Clear sequenza
+                Clear
               </button>
 
               <label className="check">
@@ -1108,16 +1412,16 @@ export default function App() {
                   checked={metronome}
                   onChange={(e) => setMetronome(e.target.checked)}
                 />
-                Metronomo (click)
+                Metronome (click)
               </label>
             </div>
 
             <div className="hr" />
 
             <div className="hint">
-              - Trascina le note nel pentagramma virtuale.<br />
-              - Premi <span className="kbd">T</span> per tap mano sx e <span className="kbd">N</span> per tap mano dx.<br />
-              - La partizione ha due corsie: sopra = mano dx, sotto = mano sx.
+              - Drag notes/rests into the virtual staff.<br />
+              - Press <span className="kbd">T</span> to tap Left Hand and <span className="kbd">N</span> to tap Right Hand.<br />
+              - The partition has two lanes: top = RH, bottom = LH.
             </div>
           </div>
         </div>
@@ -1125,7 +1429,7 @@ export default function App() {
         <div className="card">
           <div className="palette">
             <div className="hint">
-              <b>Palette note</b> (drag)
+              <b>Note palette</b> (drag)
             </div>
 
             <div className="paletteGrid">
@@ -1146,7 +1450,7 @@ export default function App() {
 
             <div className="hr" />
             <div className="hint">
-              Tip: per sincopi, combina <b>crome</b> / <b>puntate</b> con <b>semicrome</b>.
+              Tip: for syncopations, mix <b>eighths</b> / <b>dotted</b> with <b>sixteenths</b>.
             </div>
           </div>
         </div>
@@ -1155,188 +1459,273 @@ export default function App() {
       <div className="card">
         <div className="sequence">
           <div className="hint">
-            <b>Pentagramma virtuale</b> — trascina qui le note — DX: <b>{totalBeatsR.toFixed(2)}</b> · SX:{" "}
-            <b>{totalBeatsL.toFixed(2)}</b> · totale: <b>{totalBeats.toFixed(2)}</b> beat
+            <b>Virtual staff</b> — RH: <b>{totalBeatsR.toFixed(2)}</b> · LH: <b>{totalBeatsL.toFixed(2)}</b> · total:{" "}
+            <b>{totalBeats.toFixed(2)}</b> beats
           </div>
 
-          <div className="noteStrip" aria-label="Pentagrammi virtuali (senza pentagramma)">
-            <div className="hint">
-              <b>Mano destra</b> (chiave di sol) <span className="kbd">𝄞</span>
-            </div>
-
-            <div
-              className={`noteStripTrack ${dropOverR ? "over" : ""}`}
-              onClick={() => setSelectedUidR(null)}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDropOverR(true);
-              }}
-              onDragLeave={() => setDropOverR(false)}
-              onDrop={(e) => onStaffDrop("R", e)}
-              aria-label="Area pentagramma mano destra: drop e trascina"
-              role="application"
-            >
-              {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                <div
-                  key={`bar-r-${i}`}
-                  className="noteStripBar"
-                  style={{ left: `${(i / barsCount) * 100}%` }}
-                  aria-hidden="true"
-                />
-              ))}
-
-              {layoutR.items.map((it) => (
-                <div
-                  key={it.uid}
-                  className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
-                    selectedUidR === it.uid ? "selected" : ""
-                  }`}
-                  style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
-                  title={`${it.name} · ${it.beats} beat`}
-                  draggable
-                  onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedUidR(it.uid);
-                  }}
-                >
-                  <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
-                    {it.glyph}
-                  </span>
+          <div className="noteStrip" aria-label="Virtual staff editor">
+            <div className="staffTab" aria-label="Right hand staff">
+              <div className="staffHeader">
+                <div className="staffClef" aria-hidden="true">
+                  𝄞
                 </div>
-              ))}
+                <div className="staffTime" aria-label="Time signature">
+                  {Math.max(1, Math.floor(beatsPerBar || 4))}/4
+                </div>
 
-              {layoutR.items.length === 0 ? (
-                <div className="noteStripEmpty">Trascina qui i simboli dalla palette.</div>
-              ) : null}
-            </div>
-
-            {selectedItemR ? (
-              <div className="noteEdit" aria-label="Modifica nota mano destra">
-                <label>
-                  Tipo
-                  <select
-                    value={selectedItemR.id || "quarter"}
-                    onChange={(e) => updateSeqItem("R", selectedItemR.uid, e.target.value)}
-                    disabled={isPlaying}
-                  >
-                    {NOTE_LIBRARY.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {noteGlyphFromId(n.id)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="btns">
+                <div className="staffControls" aria-label="Right hand sound controls">
                   <button
-                    className="danger"
-                    onClick={() => {
-                      removeSeqItem("R", selectedItemR.uid);
-                      setSelectedUidR(null);
-                    }}
-                    disabled={isPlaying}
+                    type="button"
+                    className={showRhVol ? "primary" : ""}
+                    onClick={() => setShowRhVol((v) => !v)}
+                    aria-label="Toggle RH volume"
+                    title="Volume"
                   >
-                    Elimina
+                    🔊
+                  </button>
+                  <button
+                    type="button"
+                    className={showRhPitch ? "primary" : ""}
+                    onClick={() => setShowRhPitch((v) => !v)}
+                    aria-label="Toggle RH pitch"
+                    title="Pitch"
+                  >
+                    ♪
                   </button>
                 </div>
               </div>
-            ) : null}
+
+              {showRhVol ? (
+                <div className="staffSliderRow" aria-label="RH volume slider">
+                  <label>
+                    Volume
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={noteVolR}
+                      onChange={(e) => setNoteVolR(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              ) : null}
+
+              {showRhPitch ? (
+                <div className="staffSliderRow" aria-label="RH pitch slider">
+                  <label>
+                    Pitch (Hz)
+                    <input
+                      type="range"
+                      min="120"
+                      max="1200"
+                      step="1"
+                      value={toneHzR}
+                      onChange={(e) => setToneHzR(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              ) : null}
+
+              <div
+                className={`noteStripTrack ${dropOverR ? "over" : ""} ${dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""}`}
+                ref={staffTrackRRef}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDropOverR(true);
+                }}
+                onDragLeave={() => setDropOverR(false)}
+                onDrop={(e) => onStaffDrop("R", e)}
+                aria-label="Right hand staff: drop and drag"
+                role="application"
+              >
+                {dragState?.hand === "R" && dragState?.willDelete ? (
+                  <div className="noteStripDeleteHint" aria-hidden="true">
+                    Release to delete
+                  </div>
+                ) : null}
+                {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                  <div
+                    key={`bar-r-${i}`}
+                    className="noteStripBar"
+                    style={{ left: `${(i / barsCount) * 100}%` }}
+                    aria-hidden="true"
+                  />
+                ))}
+
+                {layoutR.items.map((it) => (
+                  <div
+                    key={it.uid}
+                    className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${dragState?.uid === it.uid ? "dragging" : ""} ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                    title={`${it.name} · ${it.beats} beats`}
+                    draggable
+                    onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
+                    onDragEnd={() => {
+                      if (isPlaying) return;
+
+                      const didDrop = didDropOnStaffRef.current;
+                      const pos = lastDragPosRef.current;
+                      const willDelete = !didDrop && shouldDeleteFromDragEnd("R", pos?.x, pos?.y);
+
+                      dragStateRef.current = null;
+                      setDragState(null);
+                      didDropOnStaffRef.current = false;
+                      lastDragPosRef.current = { x: null, y: null };
+
+                      if (willDelete) removeSeqItem("R", it.uid);
+                    }}
+                  >
+                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
+                      {it.glyph}
+                    </span>
+                  </div>
+                ))}
+
+                {layoutR.items.length === 0 ? (
+                  <div className="noteStripEmpty">Drag symbols from the palette.</div>
+                ) : null}
+              </div>
+
+            </div>
 
             <div className="hr" />
 
-            <div className="hint">
-              <b>Mano sinistra</b> (chiave di basso) <span className="kbd">𝄢</span>
-            </div>
-
-            <div
-              className={`noteStripTrack ${dropOverL ? "over" : ""}`}
-              onClick={() => setSelectedUidL(null)}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDropOverL(true);
-              }}
-              onDragLeave={() => setDropOverL(false)}
-              onDrop={(e) => onStaffDrop("L", e)}
-              aria-label="Area pentagramma mano sinistra: drop e trascina"
-              role="application"
-            >
-              {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                <div
-                  key={`bar-l-${i}`}
-                  className="noteStripBar"
-                  style={{ left: `${(i / barsCount) * 100}%` }}
-                  aria-hidden="true"
-                />
-              ))}
-
-              {layoutL.items.map((it) => (
-                <div
-                  key={it.uid}
-                  className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
-                    selectedUidL === it.uid ? "selected" : ""
-                  }`}
-                  style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
-                  title={`${it.name} · ${it.beats} beat`}
-                  draggable
-                  onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedUidL(it.uid);
-                  }}
-                >
-                  <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
-                    {it.glyph}
-                  </span>
+            <div className="staffTab" aria-label="Left hand staff">
+              <div className="staffHeader">
+                <div className="staffClef" aria-hidden="true">
+                  𝄢
                 </div>
-              ))}
-
-              {layoutL.items.length === 0 ? (
-                <div className="noteStripEmpty">Trascina qui i simboli dalla palette.</div>
-              ) : null}
-            </div>
-
-            {selectedItemL ? (
-              <div className="noteEdit" aria-label="Modifica nota mano sinistra">
-                <label>
-                  Tipo
-                  <select
-                    value={selectedItemL.id || "quarter"}
-                    onChange={(e) => updateSeqItem("L", selectedItemL.uid, e.target.value)}
-                    disabled={isPlaying}
-                  >
-                    {NOTE_LIBRARY.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {noteGlyphFromId(n.id)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <div className="btns">
+                <div className="staffTime" aria-label="Time signature">
+                  {Math.max(1, Math.floor(beatsPerBar || 4))}/4
+                </div>
+                <div className="staffControls" aria-label="Left hand sound controls">
                   <button
-                    className="danger"
-                    onClick={() => {
-                      removeSeqItem("L", selectedItemL.uid);
-                      setSelectedUidL(null);
-                    }}
-                    disabled={isPlaying}
+                    type="button"
+                    className={showLhVol ? "primary" : ""}
+                    onClick={() => setShowLhVol((v) => !v)}
+                    aria-label="Toggle LH volume"
+                    title="Volume"
                   >
-                    Elimina
+                    🔊
+                  </button>
+                  <button
+                    type="button"
+                    className={showLhPitch ? "primary" : ""}
+                    onClick={() => setShowLhPitch((v) => !v)}
+                    aria-label="Toggle LH pitch"
+                    title="Pitch"
+                  >
+                    ♪
                   </button>
                 </div>
               </div>
-            ) : null}
+
+              {showLhVol ? (
+                <div className="staffSliderRow" aria-label="LH volume slider">
+                  <label>
+                    Volume
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={noteVolL}
+                      onChange={(e) => setNoteVolL(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              ) : null}
+
+              {showLhPitch ? (
+                <div className="staffSliderRow" aria-label="LH pitch slider">
+                  <label>
+                    Pitch (Hz)
+                    <input
+                      type="range"
+                      min="80"
+                      max="800"
+                      step="1"
+                      value={toneHzL}
+                      onChange={(e) => setToneHzL(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              ) : null}
+
+              <div
+                className={`noteStripTrack ${dropOverL ? "over" : ""} ${dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""}`}
+                ref={staffTrackLRef}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDropOverL(true);
+                }}
+                onDragLeave={() => setDropOverL(false)}
+                onDrop={(e) => onStaffDrop("L", e)}
+                aria-label="Left hand staff: drop and drag"
+                role="application"
+              >
+                {dragState?.hand === "L" && dragState?.willDelete ? (
+                  <div className="noteStripDeleteHint" aria-hidden="true">
+                    Release to delete
+                  </div>
+                ) : null}
+                {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                  <div
+                    key={`bar-l-${i}`}
+                    className="noteStripBar"
+                    style={{ left: `${(i / barsCount) * 100}%` }}
+                    aria-hidden="true"
+                  />
+                ))}
+
+                {layoutL.items.map((it) => (
+                  <div
+                    key={it.uid}
+                    className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${dragState?.uid === it.uid ? "dragging" : ""} ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                    title={`${it.name} · ${it.beats} beats`}
+                    draggable
+                    onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
+                    onDragEnd={() => {
+                      if (isPlaying) return;
+
+                      const didDrop = didDropOnStaffRef.current;
+                      const pos = lastDragPosRef.current;
+                      const willDelete = !didDrop && shouldDeleteFromDragEnd("L", pos?.x, pos?.y);
+
+                      dragStateRef.current = null;
+                      setDragState(null);
+                      didDropOnStaffRef.current = false;
+                      lastDragPosRef.current = { x: null, y: null };
+
+                      if (willDelete) removeSeqItem("L", it.uid);
+                    }}
+                  >
+                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
+                      {it.glyph}
+                    </span>
+                  </div>
+                ))}
+
+                {layoutL.items.length === 0 ? (
+                  <div className="noteStripEmpty">Drag symbols from the palette.</div>
+                ) : null}
+              </div>
+
+            </div>
           </div>
 
           <div className="hint">
-            Tasti rapidi: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap SX ·{" "}
-            <span className="kbd">N</span> = Tap DX
+            Shortcuts: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap LH ·{" "}
+            <span className="kbd">N</span> = Tap RH
           </div>
         </div>
       </div>
 
       <div className="card">
         <div className="hint">
-          <b>Vista partizione</b>
+          <b>Partition view</b>
         </div>
 
         <div className="partitionWrap" ref={partitionWrapRef}>
@@ -1347,17 +1736,128 @@ export default function App() {
 
         <div className="partitionLegend">
           <span className="dot">
-            <span className="sw acc" /> Note previste (blu)
+            <span className="sw acc" /> Expected onsets (blue) — top: RH, bottom: LH
           </span>
           <span className="dot">
-            <span className="sw ok" /> Perfetta (verde)
+            <span className="sw ok" /> Perfect (green)
           </span>
           <span className="dot">
-            <span className="sw warn" /> Bene (giallo)
+            <span className="sw warn" /> Good (yellow)
           </span>
           <span className="dot">
-            <span className="sw bad" /> Anticipo/Ritardo (rosso)
+            <span className="sw bad" /> Early/Late (red)
           </span>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="rhythmLib" aria-label="Rhythm library">
+          <div className="hint">
+            <b>Rhythm library</b> (presets + browser storage)
+          </div>
+
+          <div className="btns" aria-label="Partition JSON import/export">
+            <button onClick={exportCurrentPartitionJson} disabled={isPlaying}>
+              Export JSON
+            </button>
+            <button onClick={() => importJsonInputRef.current?.click()} disabled={isPlaying}>
+              Import JSON
+            </button>
+            <input
+              ref={importJsonInputRef}
+              type="file"
+              accept="application/json,.json"
+              style={{ display: "none" }}
+              onChange={onImportJsonFile}
+            />
+          </div>
+
+          {jsonIoMsg ? <div className="hint">{jsonIoMsg}</div> : null}
+
+          <div className="rhythmSection">
+            <div className="hint">
+              <b>Presets</b>
+            </div>
+            <div className="rhythmList" role="list">
+              {RHYTHM_PRESETS.map((r) => (
+                <div key={r.id} className="rhythmItem" role="listitem">
+                  <div className="rhythmMain">
+                    <div className="rhythmName">{r.name}</div>
+                    <div className="rhythmMeta">Time: {r.beatsPerBar}/4</div>
+                  </div>
+                  <div className="rhythmActions">
+                    <button onClick={() => loadRhythm(r)} disabled={isPlaying}>
+                      Load
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="hr" />
+
+          <div className="rhythmSection">
+            <div className="hint">
+              <b>Save current rhythm</b>
+            </div>
+            <div className="rhythmSave">
+              <label>
+                Name
+                <input
+                  type="text"
+                  value={rhythmName}
+                  placeholder="e.g. RH quarters"
+                  disabled={isPlaying}
+                  onChange={(e) => setRhythmName(e.target.value)}
+                />
+              </label>
+              <div className="btns">
+                <button
+                  className="primary"
+                  onClick={saveCurrentRhythm}
+                  disabled={isPlaying || !rhythmName.trim() || (seqR.length === 0 && seqL.length === 0)}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="hr" />
+
+          <div className="rhythmSection">
+            <div className="hint">
+              <b>Saved</b>
+            </div>
+
+            {savedRhythms.length === 0 ? (
+              <div className="hint">No saved rhythms yet (use “Save”).</div>
+            ) : (
+              <div className="rhythmList" role="list">
+                {savedRhythms.map((r) => (
+                  <div key={r.id} className="rhythmItem" role="listitem">
+                    <div className="rhythmMain">
+                      <div className="rhythmName">{r.name}</div>
+                      <div className="rhythmMeta">Time: {Math.max(1, Math.floor(r.beatsPerBar || 4))}/4</div>
+                    </div>
+                    <div className="rhythmActions">
+                      <button onClick={() => loadRhythm(r)} disabled={isPlaying}>
+                        Load
+                      </button>
+                      <button
+                        className="danger"
+                        onClick={() => deleteSavedRhythm(r.id)}
+                        disabled={isPlaying}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
