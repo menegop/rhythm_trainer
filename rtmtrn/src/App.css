@@ -199,6 +199,14 @@ button:disabled {
   cursor: grabbing;
 }
 
+.noteGlyph {
+  font-size: 26px;
+  line-height: 1;
+  color: var(--ink);
+  letter-spacing: 0.2px;
+  font-family: "Segoe UI Symbol", "Noto Music", "Noto Sans Symbols 2", system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+}
+
 .noteName {
   font-weight: 650;
   font-size: 13px;
@@ -333,6 +341,20 @@ button:disabled {
   overflow: hidden;
 }
 
+.noteStripTrack.over {
+  border-color: rgba(93, 214, 255, 0.55);
+  background: rgba(93, 214, 255, 0.06);
+}
+
+.noteStripTrack .noteStripEmpty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
 .noteStripBar {
   position: absolute;
   top: 4px;
@@ -360,6 +382,11 @@ button:disabled {
   background: rgba(46, 229, 157, 0.12);
 }
 
+.noteStripItem.selected {
+  border-color: rgba(93, 214, 255, 0.6);
+  background: rgba(93, 214, 255, 0.10);
+}
+
 .noteStripGlyph {
   font-size: 18px;
   line-height: 1;
@@ -367,6 +394,18 @@ button:disabled {
   letter-spacing: 0.2px;
   font-family: "Segoe UI Symbol", "Noto Music", "Noto Sans Symbols 2", system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
   white-space: nowrap;
+}
+
+.noteEdit {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.noteEdit select {
+  min-width: 120px;
 }
 
 .partitionLegend {

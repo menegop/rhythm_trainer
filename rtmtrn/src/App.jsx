@@ -106,7 +106,7 @@ export default function App() {
   const [metronome, setMetronome] = useState(true);
 
   // --- sequence
-  const [sequence, setSequence] = useState([]); // {uid, name, beats}
+  const [sequence, setSequence] = useState([]); // {uid, id, name, beats}
   const totalBeats = useMemo(
     () => sequence.reduce((a, s) => a + s.beats, 0),
     [sequence]
@@ -118,6 +118,7 @@ export default function App() {
   const [beatOut, setBeatOut] = useState("—");
   const [tapOut, setTapOut] = useState("—");
   const [playingUid, setPlayingUid] = useState(null);
+  const [selectedUid, setSelectedUid] = useState(null);
 
   // --- drag UI
   const [dropOver, setDropOver] = useState(false);
@@ -198,6 +199,7 @@ export default function App() {
 
       return {
         uid: s.uid,
+        id: s.id,
         glyph: noteGlyphFromItem(s),
         name: s.name,
         beats: s.beats,
@@ -208,6 +210,11 @@ export default function App() {
 
     return { total, items };
   }, [sequence, durationBeats]);
+
+  const selectedItem = useMemo(
+    () => sequence.find((x) => x.uid === selectedUid) || null,
+    [sequence, selectedUid]
+  );
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -834,17 +841,35 @@ export default function App() {
   }, [isPlaying, sequence, bps, loop, metronome, vol, noteVol, toneHz]);
 
   // ============================
-  // Drag & drop logic
+  // Drag & drop + editing (virtual staff)
   // ============================
   function onDragStartPalette(e, noteId) {
     e.dataTransfer.setData("text/plain", JSON.stringify({ type: "palette", noteId }));
   }
 
-  function onDragStartSequence(e, uid) {
+  function onDragStartStaffItem(e, uid) {
     e.dataTransfer.setData("text/plain", JSON.stringify({ type: "sequence", uid }));
   }
 
-  function onDropZoneDrop(e) {
+  function beatsAtClientX(e) {
+    const track = e.currentTarget;
+    const rect = track.getBoundingClientRect();
+    const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0;
+    const clamped = Math.min(1, Math.max(0, ratio));
+    return clamped * durationBeats;
+  }
+
+  function insertionIndexForBeat(beatPos, seq) {
+    let acc = 0;
+    for (let i = 0; i < seq.length; i += 1) {
+      const next = acc + (seq[i]?.beats || 0);
+      if (beatPos <= next) return i;
+      acc = next;
+    }
+    return seq.length;
+  }
+
+  function onStaffDrop(e) {
     e.preventDefault();
     setDropOver(false);
 
@@ -856,29 +881,32 @@ export default function App() {
     }
     if (!payload) return;
 
+    const beatPos = beatsAtClientX(e);
+
     if (payload.type === "palette") {
       const def = NOTE_LIBRARY.find((n) => n.id === payload.noteId);
       if (!def) return;
 
-      setSequence((prev) => [...prev, { uid: uid(), id: def.id, name: def.name, beats: def.beats }]);
+      setSequence((prev) => {
+        const insertAt = insertionIndexForBeat(beatPos, prev);
+        const next = prev.slice();
+        next.splice(insertAt, 0, { uid: uid(), id: def.id, name: def.name, beats: def.beats });
+        return next;
+      });
       return;
     }
 
     if (payload.type === "sequence") {
       const draggedUid = payload.uid;
-      const targetEl = e.target.closest(".seqItem");
-      if (!targetEl) return;
-      const targetUid = targetEl.dataset.uid;
-      if (!targetUid || draggedUid === targetUid) return;
-
       setSequence((prev) => {
         const fromIdx = prev.findIndex((x) => x.uid === draggedUid);
-        const toIdx = prev.findIndex((x) => x.uid === targetUid);
-        if (fromIdx < 0 || toIdx < 0) return prev;
+        if (fromIdx < 0) return prev;
 
         const next = prev.slice();
         const [moved] = next.splice(fromIdx, 1);
-        next.splice(toIdx, 0, moved);
+
+        const insertAt = insertionIndexForBeat(beatPos, next);
+        next.splice(insertAt, 0, moved);
         return next;
       });
     }
@@ -888,8 +916,17 @@ export default function App() {
     setSequence((prev) => prev.filter((x) => x.uid !== itemUid));
   }
 
+  function updateSeqItem(itemUid, noteId) {
+    const def = NOTE_LIBRARY.find((n) => n.id === noteId);
+    if (!def) return;
+    setSequence((prev) =>
+      prev.map((x) => (x.uid === itemUid ? { ...x, id: def.id, name: def.name, beats: def.beats } : x))
+    );
+  }
+
   function clearSequence() {
     setSequence([]);
+    setSelectedUid(null);
     redrawPartitionBase();
   }
 
@@ -1018,7 +1055,7 @@ export default function App() {
             <div className="hr" />
 
             <div className="hint">
-              - Trascina le note nella sequenza.<br />
+              - Trascina le note nel pentagramma virtuale.<br />
               - Premi <span className="kbd">T</span> per “tap”: perfetta / bene / anticipo / ritardo + ms.<br />
               - La linea è la partizione: tratti blu = attacchi previsti, cursore = avanzamento, pallini = i tuoi tap.
             </div>
@@ -1039,7 +1076,9 @@ export default function App() {
                   draggable
                   onDragStart={(e) => onDragStartPalette(e, n.id)}
                 >
-                  <div className="noteName">{n.name}</div>
+                  <div className="noteGlyph" aria-label={n.name} title={n.name}>
+                    {noteGlyphFromId(n.id)}
+                  </div>
                   <div className="noteMeta">{n.label}</div>
                 </div>
               ))}
@@ -1056,64 +1095,87 @@ export default function App() {
       <div className="card">
         <div className="sequence">
           <div className="hint">
-            <b>Sequenza</b> (drop qui) — totale: <b>{totalBeats.toFixed(2)}</b> beat
+            <b>Pentagramma virtuale</b> — trascina qui le note — totale: <b>{totalBeats.toFixed(2)}</b> beat
           </div>
 
-          <div
-            className={`dropZone ${dropOver ? "over" : ""}`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDropOver(true);
-            }}
-            onDragLeave={() => setDropOver(false)}
-            onDrop={onDropZoneDrop}
-            aria-label="Sequence drop zone"
-          >
-            {sequence.map((item) => (
-              <div
-                key={item.uid}
-                className={`seqItem ${playingUid === item.uid ? "playing" : ""}`}
-                draggable
-                data-uid={item.uid}
-                onDragStart={(e) => onDragStartSequence(e, item.uid)}
-              >
-                <span>
-                  <b>{item.name}</b> · {item.beats}b
-                </span>
-                <button className="x" onClick={() => removeSeqItem(item.uid)} title="Rimuovi" aria-label="Rimuovi">
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
+          <div className="noteStrip" aria-label="Pentagramma virtuale (senza pentagramma)">
+            <div
+              className={`noteStripTrack ${dropOver ? "over" : ""}`}
+              onClick={() => setSelectedUid(null)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDropOver(true);
+              }}
+              onDragLeave={() => setDropOver(false)}
+              onDrop={onStaffDrop}
+              aria-label="Area pentagramma: drop e trascina"
+              role="application"
+            >
+              {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                <div
+                  key={`bar-${i}`}
+                  className="noteStripBar"
+                  style={{ left: `${(i / barsCount) * 100}%` }}
+                  aria-hidden="true"
+                />
+              ))}
 
-          <div className="noteStrip" aria-label="Scrittura note (senza pentagramma)">
-            {sequenceLayout.items.length === 0 ? (
-              <div className="noteStripEmpty">Trascina le note sopra per vedere la scrittura.</div>
-            ) : (
-              <div className="noteStripTrack">
-                {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                  <div
-                    key={`bar-${i}`}
-                    className="noteStripBar"
-                    style={{ left: `${(i / barsCount) * 100}%` }}
-                    aria-hidden="true"
-                  />
-                ))}
-                {sequenceLayout.items.map((it) => (
-                  <div
-                    key={it.uid}
-                    className={`noteStripItem ${playingUid === it.uid ? "playing" : ""}`}
-                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
-                    title={`${it.name} · ${it.beats} beat`}
+              {sequenceLayout.items.map((it) => (
+                <div
+                  key={it.uid}
+                  className={`noteStripItem ${playingUid === it.uid ? "playing" : ""} ${
+                    selectedUid === it.uid ? "selected" : ""
+                  }`}
+                  style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                  title={`${it.name} · ${it.beats} beat`}
+                  draggable
+                  onDragStart={(e) => onDragStartStaffItem(e, it.uid)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedUid(it.uid);
+                  }}
+                >
+                  <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
+                    {it.glyph}
+                  </span>
+                </div>
+              ))}
+
+              {sequenceLayout.items.length === 0 ? (
+                <div className="noteStripEmpty">Trascina qui i simboli dalla palette.</div>
+              ) : null}
+            </div>
+
+            {selectedItem ? (
+              <div className="noteEdit" aria-label="Modifica nota">
+                <label>
+                  Tipo
+                  <select
+                    value={selectedItem.id || "quarter"}
+                    onChange={(e) => updateSeqItem(selectedItem.uid, e.target.value)}
+                    disabled={isPlaying}
                   >
-                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
-                      {it.glyph}
-                    </span>
-                  </div>
-                ))}
+                    {NOTE_LIBRARY.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {noteGlyphFromId(n.id)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="btns">
+                  <button
+                    className="danger"
+                    onClick={() => {
+                      removeSeqItem(selectedItem.uid);
+                      setSelectedUid(null);
+                    }}
+                    disabled={isPlaying}
+                  >
+                    Elimina
+                  </button>
+                </div>
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="hint">
