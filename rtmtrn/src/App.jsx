@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 
 // ============================
@@ -106,22 +106,27 @@ export default function App() {
   const [metronome, setMetronome] = useState(true);
 
   // --- sequence
-  const [sequence, setSequence] = useState([]); // {uid, id, name, beats}
-  const totalBeats = useMemo(
-    () => sequence.reduce((a, s) => a + s.beats, 0),
-    [sequence]
-  );
+  const [seqR, setSeqR] = useState([]); // mano destra (chiave di sol)
+  const [seqL, setSeqL] = useState([]); // mano sinistra (chiave di basso)
+
+  const totalBeatsR = useMemo(() => seqR.reduce((a, s) => a + s.beats, 0), [seqR]);
+  const totalBeatsL = useMemo(() => seqL.reduce((a, s) => a + s.beats, 0), [seqL]);
+  const totalBeats = useMemo(() => totalBeatsR + totalBeatsL, [totalBeatsR, totalBeatsL]);
 
   // --- playback UI
   const [isPlaying, setIsPlaying] = useState(false);
   const [ledOn, setLedOn] = useState(false);
   const [beatOut, setBeatOut] = useState("—");
-  const [tapOut, setTapOut] = useState("—");
-  const [playingUid, setPlayingUid] = useState(null);
-  const [selectedUid, setSelectedUid] = useState(null);
+  const [tapOutL, setTapOutL] = useState("—");
+  const [tapOutR, setTapOutR] = useState("—");
+  const [playingUidL, setPlayingUidL] = useState(null);
+  const [playingUidR, setPlayingUidR] = useState(null);
+  const [selectedUidL, setSelectedUidL] = useState(null);
+  const [selectedUidR, setSelectedUidR] = useState(null);
 
   // --- drag UI
-  const [dropOver, setDropOver] = useState(false);
+  const [dropOverR, setDropOverR] = useState(false);
+  const [dropOverL, setDropOverL] = useState(false);
 
   // ============================
   // Audio + scheduler refs (kept out of React state on purpose)
@@ -131,15 +136,19 @@ export default function App() {
 
   const loopStartTimeRef = useRef(0);
   const loopDurationSecRef = useRef(0.001);
-  const expectedOnsetsSecRef = useRef([]); // seconds from loopStartTime
+  const expectedOnsetsSecRRef = useRef([]); // seconds from loopStartTime
+  const expectedOnsetsSecLRef = useRef([]); // seconds from loopStartTime
 
-  const nextNoteTimeRef = useRef(0);
+  const nextNoteTimeRRef = useRef(0);
+  const nextNoteTimeLRef = useRef(0);
   const nextBeatTimeRef = useRef(0);
-  const seqIndexRef = useRef(0);
+  const seqIndexRRef = useRef(0);
+  const seqIndexLRef = useRef(0);
   const beatIndexRef = useRef(0);
 
   const queuedBeatsRef = useRef([]); // {time, beatNumber}
-  const queuedNotesRef = useRef([]); // {time, uid}
+  const queuedNotesRRef = useRef([]); // {time, uid}
+  const queuedNotesLRef = useRef([]); // {time, uid}
 
   // Live mirrors for values used in scheduler callbacks (avoid stale closures)
   const isPlayingRef = useRef(false);
@@ -150,7 +159,8 @@ export default function App() {
   const noteVolRef = useRef(0.6);
   const toneHzRef = useRef(440);
   const beatsPerBarRef = useRef(4);
-  const sequenceRef = useRef([]);
+  const seqRRef = useRef([]);
+  const seqLRef = useRef([]);
 
   // ============================
   // Canvas refs + drawing state
@@ -164,7 +174,7 @@ export default function App() {
   const lastClearedXRef = useRef(0);
 
   // Tap dots tracking (separate overlay canvas)
-  const tapEventsRef = useRef([]); // { loopNo, x, verdict }
+  const tapEventsRef = useRef([]); // { loopNo, x, verdict, hand: 'L'|'R' }
   const loopNoRef = useRef(0);
   const clearedPrevUntilXRef = useRef(0);
 
@@ -176,21 +186,22 @@ export default function App() {
 
   const barsCount = useMemo(() => {
     const bpb = Math.max(1, Math.floor(beatsPerBar || 4));
-    const needed = totalBeats > 0 ? Math.ceil(totalBeats / bpb) : 1;
+    const maxBeats = Math.max(totalBeatsR, totalBeatsL);
+    const needed = maxBeats > 0 ? Math.ceil(maxBeats / bpb) : 1;
     return Math.max(1, needed);
-  }, [totalBeats, beatsPerBar]);
+  }, [totalBeatsR, totalBeatsL, beatsPerBar]);
 
   const durationBeats = useMemo(() => {
     const bpb = Math.max(1, Math.floor(beatsPerBar || 4));
     return Math.max(1, barsCount * bpb);
   }, [barsCount, beatsPerBar]);
 
-  const sequenceLayout = useMemo(() => {
+  const layoutForSequence = useCallback(
+    (seq) => {
     let beatCursor = 0;
-    // Use full-bars length so the strip includes the trailing rest to complete the last bar
     const total = Math.max(1, durationBeats);
 
-    const items = sequence.map((s) => {
+    const items = seq.map((s) => {
       const startBeat = beatCursor;
       beatCursor += s.beats;
 
@@ -208,12 +219,22 @@ export default function App() {
       };
     });
 
-    return { total, items };
-  }, [sequence, durationBeats]);
+      return { total, items };
+    },
+    [durationBeats]
+  );
 
-  const selectedItem = useMemo(
-    () => sequence.find((x) => x.uid === selectedUid) || null,
-    [sequence, selectedUid]
+  const layoutR = useMemo(() => layoutForSequence(seqR), [seqR, durationBeats]);
+  const layoutL = useMemo(() => layoutForSequence(seqL), [seqL, durationBeats]);
+
+  const selectedItemR = useMemo(
+    () => seqR.find((x) => x.uid === selectedUidR) || null,
+    [seqR, selectedUidR]
+  );
+
+  const selectedItemL = useMemo(
+    () => seqL.find((x) => x.uid === selectedUidL) || null,
+    [seqL, selectedUidL]
   );
 
   useEffect(() => {
@@ -249,8 +270,12 @@ export default function App() {
   }, [beatsPerBar]);
 
   useEffect(() => {
-    sequenceRef.current = sequence;
-  }, [sequence]);
+    seqRRef.current = seqR;
+  }, [seqR]);
+
+  useEffect(() => {
+    seqLRef.current = seqL;
+  }, [seqL]);
 
   // ============================
   // Audio helpers
@@ -326,21 +351,14 @@ export default function App() {
   // ============================
   // Partition: compute expected onsets
   // ============================
-  function computeExpectedOnsets(localSequence) {
-    const total = localSequence.reduce((a, s) => a + s.beats, 0);
-    const bpb = Math.max(1, Math.floor(beatsPerBarRef.current || 4));
-    const bars = total > 0 ? Math.max(1, Math.ceil(total / bpb)) : 1;
-    const durBeats = Math.max(1, bars * bpb);
-    const durationSec = Math.max(0.001, durBeats * secondsPerBeat);
-
+  function computeOnsetsSec(localSequence) {
     let accBeats = 0;
-    const onsets = localSequence.map((s) => {
-      const t = accBeats * secondsPerBeat;
+    const onsets = [];
+    for (const s of localSequence) {
+      onsets.push(accBeats * secondsPerBeat);
       accBeats += s.beats;
-      return t;
-    });
-
-    return { durationSec, onsets, bars, durBeats };
+    }
+    return onsets;
   }
 
   // ============================
@@ -384,7 +402,7 @@ export default function App() {
   useEffect(() => {
     if (!isPlaying) redrawPartitionBase();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sequence, bps, isPlaying]);
+  }, [seqR, seqL, bps, beatsPerBar, isPlaying]);
 
   // ============================
   // Partition drawing
@@ -399,60 +417,59 @@ export default function App() {
 
     ctx.clearRect(0, 0, w, h);
 
-    const y = Math.round(h * 0.58);
+    const yTop = Math.round(h * 0.36);
+    const yBot = Math.round(h * 0.74);
     const dpr = window.devicePixelRatio || 1;
 
-    // baseline
+    // shared loop duration: full bars, long enough for the longer hand
+    const durationSec = Math.max(0.001, durationBeats * secondsPerBeat);
+    loopDurationSecRef.current = durationSec;
+
+    const onsetsR = computeOnsetsSec(seqR);
+    const onsetsL = computeOnsetsSec(seqL);
+    expectedOnsetsSecRRef.current = onsetsR;
+    expectedOnsetsSecLRef.current = onsetsL;
+
+    // bar lines (including final bar line)
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    for (let i = 0; i <= barsCount; i += 1) {
+      const x = Math.round((i / barsCount) * w);
+      ctx.beginPath();
+      ctx.moveTo(x, yTop - Math.round(h * 0.16));
+      ctx.lineTo(x, yBot + Math.round(h * 0.16));
+      ctx.stroke();
+    }
+
+    // baselines (upper/lower lanes)
     ctx.lineWidth = Math.max(1, Math.round(dpr));
     ctx.strokeStyle = "rgba(255,255,255,0.22)";
     ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
+    ctx.moveTo(0, yTop);
+    ctx.lineTo(w, yTop);
+    ctx.moveTo(0, yBot);
+    ctx.lineTo(w, yBot);
     ctx.stroke();
 
-    // expected ticks + bar lines
-    if (sequence.length > 0) {
-      const { durationSec, onsets, bars } = computeExpectedOnsets(sequence);
+    // expected ticks for each hand
+    ctx.strokeStyle = getCssVar("--acc");
+    ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
 
-      loopDurationSecRef.current = durationSec;
-      expectedOnsetsSecRef.current = onsets;
+    const tickHalf = Math.round(h * 0.12);
+    for (const t of onsetsR) {
+      const x = Math.round((t / durationSec) * w);
+      ctx.beginPath();
+      ctx.moveTo(x, yTop - tickHalf);
+      ctx.lineTo(x, yTop + tickHalf);
+      ctx.stroke();
+    }
 
-      // bar lines (including final bar line)
-      ctx.strokeStyle = "rgba(255,255,255,0.14)";
-      ctx.lineWidth = Math.max(1, Math.round(dpr));
-      for (let i = 0; i <= bars; i += 1) {
-        const x = Math.round((i / bars) * w);
-        ctx.beginPath();
-        ctx.moveTo(x, y - Math.round(h * 0.28));
-        ctx.lineTo(x, y + Math.round(h * 0.28));
-        ctx.stroke();
-      }
-
-      ctx.strokeStyle = getCssVar("--acc");
-      ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
-
-      for (const t of onsets) {
-        const x = Math.round((t / durationSec) * w);
-        ctx.beginPath();
-        ctx.moveTo(x, y - Math.round(h * 0.22));
-        ctx.lineTo(x, y + Math.round(h * 0.22));
-        ctx.stroke();
-      }
-    } else {
-      loopDurationSecRef.current = 0.001;
-      expectedOnsetsSecRef.current = [];
-
-      // bar lines for empty sequence (one bar)
-      const bars = 1;
-      ctx.strokeStyle = "rgba(255,255,255,0.14)";
-      ctx.lineWidth = Math.max(1, Math.round(dpr));
-      for (let i = 0; i <= bars; i += 1) {
-        const x = Math.round((i / bars) * w);
-        ctx.beginPath();
-        ctx.moveTo(x, y - Math.round(h * 0.28));
-        ctx.lineTo(x, y + Math.round(h * 0.28));
-        ctx.stroke();
-      }
+    for (const t of onsetsL) {
+      const x = Math.round((t / durationSec) * w);
+      ctx.beginPath();
+      ctx.moveTo(x, yBot - tickHalf);
+      ctx.lineTo(x, yBot + tickHalf);
+      ctx.stroke();
     }
 
     if (resetClear) {
@@ -483,8 +500,10 @@ export default function App() {
     ctx.stroke();
   }
 
-  function drawTapDotOnCtx(ctx, canvasHeight, x, verdict) {
-    const y = Math.round(canvasHeight * 0.58);
+  function drawTapDotOnCtx(ctx, canvasHeight, x, verdict, hand) {
+    const yTop = Math.round(canvasHeight * 0.36);
+    const yBot = Math.round(canvasHeight * 0.74);
+    const y = hand === "L" ? yBot : yTop;
     const dpr = window.devicePixelRatio || 1;
 
     let color = getCssVar("--bad");
@@ -517,7 +536,7 @@ export default function App() {
 
     for (const e of tapEventsRef.current) {
       if (e.loopNo === prevLoop && e.x <= clearedPrevUntilX) continue;
-      drawTapDotOnCtx(ctx, h, e.x, e.verdict);
+      drawTapDotOnCtx(ctx, h, e.x, e.verdict, e.hand);
     }
   }
 
@@ -536,27 +555,29 @@ export default function App() {
     nextBeatTimeRef.current += secondsPerBeatRef.current;
   }
 
-  function scheduleNextNote(time) {
-    const seq = sequenceRef.current;
+  function scheduleNextNoteForHand(hand, time) {
+    const seq = hand === "L" ? seqLRef.current : seqRRef.current;
     if (!seq || seq.length === 0) return;
 
-    const item = seq[seqIndexRef.current];
-    queuedNotesRef.current.push({ time, uid: item.uid });
+    const idxRef = hand === "L" ? seqIndexLRef : seqIndexRRef;
+    const nextTimeRef = hand === "L" ? nextNoteTimeLRef : nextNoteTimeRRef;
+    const qRef = hand === "L" ? queuedNotesLRef : queuedNotesRRef;
 
+    const item = seq[idxRef.current];
+    if (!item) return;
+
+    qRef.current.push({ time, uid: item.uid });
     noteSound(time);
 
     const durSec = item.beats * secondsPerBeatRef.current;
-    nextNoteTimeRef.current += durSec;
+    nextTimeRef.current += durSec;
 
-    seqIndexRef.current += 1;
+    idxRef.current += 1;
 
-    if (seqIndexRef.current >= seq.length) {
+    if (idxRef.current >= seq.length) {
       if (loopRef.current) {
-        seqIndexRef.current = 0;
-        // The loop can be longer than the sequence (we round up to full bars).
-        // So we do NOT move loopStartTimeRef here (that would freeze the cursor).
-        // Instead, jump the next note to the next loop boundary.
-        nextNoteTimeRef.current = loopStartTimeRef.current + loopDurationSecRef.current;
+        idxRef.current = 0;
+        nextTimeRef.current = loopStartTimeRef.current + loopDurationSecRef.current;
       } else {
         stop();
       }
@@ -574,10 +595,17 @@ export default function App() {
       scheduleBeat(nextBeatTimeRef.current);
     }
 
-    const seq = sequenceRef.current;
-    if (seq && seq.length > 0) {
-      while (nextNoteTimeRef.current < now + SCHEDULE_AHEAD_SEC && isPlayingRef.current) {
-        scheduleNextNote(nextNoteTimeRef.current);
+    const seqRNow = seqRRef.current;
+    if (seqRNow && seqRNow.length > 0) {
+      while (nextNoteTimeRRef.current < now + SCHEDULE_AHEAD_SEC && isPlayingRef.current) {
+        scheduleNextNoteForHand("R", nextNoteTimeRRef.current);
+      }
+    }
+
+    const seqLNow = seqLRef.current;
+    if (seqLNow && seqLNow.length > 0) {
+      while (nextNoteTimeLRef.current < now + SCHEDULE_AHEAD_SEC && isPlayingRef.current) {
+        scheduleNextNoteForHand("L", nextNoteTimeLRef.current);
       }
     }
   }
@@ -590,16 +618,10 @@ export default function App() {
 
     ensureAudio();
 
-    // compute onsets & redraw
-    if (sequence.length > 0) {
-      const { durationSec, onsets } = computeExpectedOnsets(sequence);
-      loopDurationSecRef.current = durationSec;
-      expectedOnsetsSecRef.current = onsets;
-    } else {
-      // Metronomo-only: give a sensible loop length (1 bar = 4 beats)
-      loopDurationSecRef.current = Math.max(0.001, beatsPerBarRef.current * secondsPerBeatRef.current);
-      expectedOnsetsSecRef.current = [];
-    }
+    // compute onsets & redraw (shared full-bars duration; each hand has its own onsets)
+    loopDurationSecRef.current = Math.max(0.001, durationBeats * secondsPerBeatRef.current);
+    expectedOnsetsSecRRef.current = computeOnsetsSec(seqR);
+    expectedOnsetsSecLRef.current = computeOnsetsSec(seqL);
     redrawPartitionBase(true);
 
     const ctx = audioCtxRef.current;
@@ -608,14 +630,17 @@ export default function App() {
     const startTime = now + 0.05;
     loopStartTimeRef.current = startTime;
 
-    nextNoteTimeRef.current = startTime;
+    nextNoteTimeRRef.current = startTime;
+    nextNoteTimeLRef.current = startTime;
     nextBeatTimeRef.current = startTime;
 
-    seqIndexRef.current = 0;
+    seqIndexRRef.current = 0;
+    seqIndexLRef.current = 0;
     beatIndexRef.current = 0;
 
     queuedBeatsRef.current.length = 0;
-    queuedNotesRef.current.length = 0;
+    queuedNotesRRef.current.length = 0;
+    queuedNotesLRef.current.length = 0;
 
     lastClearedXRef.current = 0;
     lastCursorXRef.current = 0;
@@ -629,9 +654,11 @@ export default function App() {
       tctx.clearRect(0, 0, taps.width, taps.height);
     }
 
-    setTapOut("—");
+    setTapOutL("—");
+    setTapOutR("—");
     setBeatOut("—");
-    setPlayingUid(null);
+    setPlayingUidL(null);
+    setPlayingUidR(null);
 
     setIsPlaying(true);
     isPlayingRef.current = true;
@@ -652,8 +679,10 @@ export default function App() {
 
     setLedOn(false);
     setBeatOut("—");
-    setTapOut("—");
-    setPlayingUid(null);
+    setTapOutL("—");
+    setTapOutR("—");
+    setPlayingUidL(null);
+    setPlayingUidR(null);
 
     // clear cursor canvas
     const cursor = cursorCanvasRef.current;
@@ -673,11 +702,12 @@ export default function App() {
   // ============================
   // Tap scoring
   // ============================
-  function scoreTap(tapTime) {
+  function scoreTap(tapTime, hand) {
     if (!isPlaying) return null;
-    if (sequence.length === 0) return null;
+    if (hand === "L" && seqL.length === 0) return null;
+    if (hand !== "L" && seqR.length === 0) return null;
 
-    const onsets = expectedOnsetsSecRef.current;
+    const onsets = hand === "L" ? expectedOnsetsSecLRef.current : expectedOnsetsSecRRef.current;
     const loopStart = loopStartTimeRef.current;
     const loopDur = loopDurationSecRef.current;
 
@@ -718,7 +748,7 @@ export default function App() {
     return `${sign}${Math.abs(ms)}ms`;
   }
 
-  function handleTap() {
+  function handleTap(hand) {
     ensureAudio();
     if (!isPlaying) return;
 
@@ -727,10 +757,12 @@ export default function App() {
 
     tapSound(tapTime);
 
-    const res = scoreTap(tapTime);
+    const res = scoreTap(tapTime, hand);
     if (!res) return;
 
-    setTapOut(`${res.verdict} (${formatOffset(res.offsetMs)})`);
+    const msg = `${res.verdict} (${formatOffset(res.offsetMs)})`;
+    if (hand === "L") setTapOutL(msg);
+    else setTapOutR(msg);
 
     // save + draw dot at tap position inside current loop
     const taps = tapsCanvasRef.current;
@@ -742,7 +774,7 @@ export default function App() {
 
     const rel = mod(tapTime - loopStart, loopDur);
     const x = Math.min(w - 1, Math.max(0, Math.floor((rel / loopDur) * w)));
-    tapEventsRef.current.push({ loopNo: loopNoRef.current, x, verdict: res.verdict });
+    tapEventsRef.current.push({ loopNo: loopNoRef.current, x, verdict: res.verdict, hand });
     redrawTaps();
   }
 
@@ -767,13 +799,20 @@ export default function App() {
           window.setTimeout(() => setLedOn(false), 60);
         }
 
-        // note highlight
-        const notesQueue = queuedNotesRef.current;
-        let currentUid = null;
-        while (notesQueue.length && notesQueue[0].time <= now) {
-          currentUid = notesQueue.shift().uid;
+        // note highlight (two hands)
+        const qR = queuedNotesRRef.current;
+        let currentUidR = null;
+        while (qR.length && qR[0].time <= now) {
+          currentUidR = qR.shift().uid;
         }
-        if (currentUid) setPlayingUid(currentUid);
+        if (currentUidR) setPlayingUidR(currentUidR);
+
+        const qL = queuedNotesLRef.current;
+        let currentUidL = null;
+        while (qL.length && qL[0].time <= now) {
+          currentUidL = qL.shift().uid;
+        }
+        if (currentUidL) setPlayingUidL(currentUidL);
 
         // cursor
         const base = baseCanvasRef.current;
@@ -831,14 +870,19 @@ export default function App() {
 
       if ((e.key === "t" || e.key === "T") && !e.repeat) {
         if (!inField) e.preventDefault();
-        handleTap();
+        handleTap("L");
+      }
+
+      if ((e.key === "n" || e.key === "N") && !e.repeat) {
+        if (!inField) e.preventDefault();
+        handleTap("R");
       }
     }
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, sequence, bps, loop, metronome, vol, noteVol, toneHz]);
+  }, [isPlaying, seqR, seqL, bps, loop, metronome, vol, noteVol, toneHz]);
 
   // ============================
   // Drag & drop + editing (virtual staff)
@@ -847,8 +891,8 @@ export default function App() {
     e.dataTransfer.setData("text/plain", JSON.stringify({ type: "palette", noteId }));
   }
 
-  function onDragStartStaffItem(e, uid) {
-    e.dataTransfer.setData("text/plain", JSON.stringify({ type: "sequence", uid }));
+  function onDragStartStaffItem(e, hand, uid) {
+    e.dataTransfer.setData("text/plain", JSON.stringify({ type: "sequence", hand, uid }));
   }
 
   function beatsAtClientX(e) {
@@ -869,9 +913,10 @@ export default function App() {
     return seq.length;
   }
 
-  function onStaffDrop(e) {
+  function onStaffDrop(hand, e) {
     e.preventDefault();
-    setDropOver(false);
+    if (hand === "L") setDropOverL(false);
+    else setDropOverR(false);
 
     let payload;
     try {
@@ -887,7 +932,8 @@ export default function App() {
       const def = NOTE_LIBRARY.find((n) => n.id === payload.noteId);
       if (!def) return;
 
-      setSequence((prev) => {
+      const setter = hand === "L" ? setSeqL : setSeqR;
+      setter((prev) => {
         const insertAt = insertionIndexForBeat(beatPos, prev);
         const next = prev.slice();
         next.splice(insertAt, 0, { uid: uid(), id: def.id, name: def.name, beats: def.beats });
@@ -897,8 +943,11 @@ export default function App() {
     }
 
     if (payload.type === "sequence") {
+      if (payload.hand && payload.hand !== hand) return;
       const draggedUid = payload.uid;
-      setSequence((prev) => {
+
+      const setter = hand === "L" ? setSeqL : setSeqR;
+      setter((prev) => {
         const fromIdx = prev.findIndex((x) => x.uid === draggedUid);
         if (fromIdx < 0) return prev;
 
@@ -912,21 +961,25 @@ export default function App() {
     }
   }
 
-  function removeSeqItem(itemUid) {
-    setSequence((prev) => prev.filter((x) => x.uid !== itemUid));
+  function removeSeqItem(hand, itemUid) {
+    const setter = hand === "L" ? setSeqL : setSeqR;
+    setter((prev) => prev.filter((x) => x.uid !== itemUid));
   }
 
-  function updateSeqItem(itemUid, noteId) {
+  function updateSeqItem(hand, itemUid, noteId) {
     const def = NOTE_LIBRARY.find((n) => n.id === noteId);
     if (!def) return;
-    setSequence((prev) =>
+    const setter = hand === "L" ? setSeqL : setSeqR;
+    setter((prev) =>
       prev.map((x) => (x.uid === itemUid ? { ...x, id: def.id, name: def.name, beats: def.beats } : x))
     );
   }
 
   function clearSequence() {
-    setSequence([]);
-    setSelectedUid(null);
+    setSeqR([]);
+    setSeqL([]);
+    setSelectedUidR(null);
+    setSelectedUidL(null);
     redrawPartitionBase();
   }
 
@@ -967,7 +1020,10 @@ export default function App() {
                     Beat: <b>{beatOut}</b>
                   </div>
                   <div className="pill">
-                    Tap (T): <b>{tapOut}</b>
+                    Tap SX (T): <b>{tapOutL}</b>
+                  </div>
+                  <div className="pill">
+                    Tap DX (N): <b>{tapOutR}</b>
                   </div>
                 </div>
               </div>
@@ -1033,7 +1089,11 @@ export default function App() {
               <button onClick={stop} disabled={!isPlaying}>
                 Stop
               </button>
-              <button className="danger" onClick={clearSequence} disabled={isPlaying && sequence.length > 0}>
+              <button
+                className="danger"
+                onClick={clearSequence}
+                disabled={isPlaying && (seqR.length > 0 || seqL.length > 0)}
+              >
                 Clear sequenza
               </button>
 
@@ -1056,8 +1116,8 @@ export default function App() {
 
             <div className="hint">
               - Trascina le note nel pentagramma virtuale.<br />
-              - Premi <span className="kbd">T</span> per “tap”: perfetta / bene / anticipo / ritardo + ms.<br />
-              - La linea è la partizione: tratti blu = attacchi previsti, cursore = avanzamento, pallini = i tuoi tap.
+              - Premi <span className="kbd">T</span> per tap mano sx e <span className="kbd">N</span> per tap mano dx.<br />
+              - La partizione ha due corsie: sopra = mano dx, sotto = mano sx.
             </div>
           </div>
         </div>
@@ -1095,44 +1155,49 @@ export default function App() {
       <div className="card">
         <div className="sequence">
           <div className="hint">
-            <b>Pentagramma virtuale</b> — trascina qui le note — totale: <b>{totalBeats.toFixed(2)}</b> beat
+            <b>Pentagramma virtuale</b> — trascina qui le note — DX: <b>{totalBeatsR.toFixed(2)}</b> · SX:{" "}
+            <b>{totalBeatsL.toFixed(2)}</b> · totale: <b>{totalBeats.toFixed(2)}</b> beat
           </div>
 
-          <div className="noteStrip" aria-label="Pentagramma virtuale (senza pentagramma)">
+          <div className="noteStrip" aria-label="Pentagrammi virtuali (senza pentagramma)">
+            <div className="hint">
+              <b>Mano destra</b> (chiave di sol) <span className="kbd">𝄞</span>
+            </div>
+
             <div
-              className={`noteStripTrack ${dropOver ? "over" : ""}`}
-              onClick={() => setSelectedUid(null)}
+              className={`noteStripTrack ${dropOverR ? "over" : ""}`}
+              onClick={() => setSelectedUidR(null)}
               onDragOver={(e) => {
                 e.preventDefault();
-                setDropOver(true);
+                setDropOverR(true);
               }}
-              onDragLeave={() => setDropOver(false)}
-              onDrop={onStaffDrop}
-              aria-label="Area pentagramma: drop e trascina"
+              onDragLeave={() => setDropOverR(false)}
+              onDrop={(e) => onStaffDrop("R", e)}
+              aria-label="Area pentagramma mano destra: drop e trascina"
               role="application"
             >
               {Array.from({ length: barsCount + 1 }).map((_, i) => (
                 <div
-                  key={`bar-${i}`}
+                  key={`bar-r-${i}`}
                   className="noteStripBar"
                   style={{ left: `${(i / barsCount) * 100}%` }}
                   aria-hidden="true"
                 />
               ))}
 
-              {sequenceLayout.items.map((it) => (
+              {layoutR.items.map((it) => (
                 <div
                   key={it.uid}
-                  className={`noteStripItem ${playingUid === it.uid ? "playing" : ""} ${
-                    selectedUid === it.uid ? "selected" : ""
+                  className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
+                    selectedUidR === it.uid ? "selected" : ""
                   }`}
                   style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                   title={`${it.name} · ${it.beats} beat`}
                   draggable
-                  onDragStart={(e) => onDragStartStaffItem(e, it.uid)}
+                  onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setSelectedUid(it.uid);
+                    setSelectedUidR(it.uid);
                   }}
                 >
                   <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
@@ -1141,18 +1206,18 @@ export default function App() {
                 </div>
               ))}
 
-              {sequenceLayout.items.length === 0 ? (
+              {layoutR.items.length === 0 ? (
                 <div className="noteStripEmpty">Trascina qui i simboli dalla palette.</div>
               ) : null}
             </div>
 
-            {selectedItem ? (
-              <div className="noteEdit" aria-label="Modifica nota">
+            {selectedItemR ? (
+              <div className="noteEdit" aria-label="Modifica nota mano destra">
                 <label>
                   Tipo
                   <select
-                    value={selectedItem.id || "quarter"}
-                    onChange={(e) => updateSeqItem(selectedItem.uid, e.target.value)}
+                    value={selectedItemR.id || "quarter"}
+                    onChange={(e) => updateSeqItem("R", selectedItemR.uid, e.target.value)}
                     disabled={isPlaying}
                   >
                     {NOTE_LIBRARY.map((n) => (
@@ -1166,8 +1231,92 @@ export default function App() {
                   <button
                     className="danger"
                     onClick={() => {
-                      removeSeqItem(selectedItem.uid);
-                      setSelectedUid(null);
+                      removeSeqItem("R", selectedItemR.uid);
+                      setSelectedUidR(null);
+                    }}
+                    disabled={isPlaying}
+                  >
+                    Elimina
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="hr" />
+
+            <div className="hint">
+              <b>Mano sinistra</b> (chiave di basso) <span className="kbd">𝄢</span>
+            </div>
+
+            <div
+              className={`noteStripTrack ${dropOverL ? "over" : ""}`}
+              onClick={() => setSelectedUidL(null)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDropOverL(true);
+              }}
+              onDragLeave={() => setDropOverL(false)}
+              onDrop={(e) => onStaffDrop("L", e)}
+              aria-label="Area pentagramma mano sinistra: drop e trascina"
+              role="application"
+            >
+              {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                <div
+                  key={`bar-l-${i}`}
+                  className="noteStripBar"
+                  style={{ left: `${(i / barsCount) * 100}%` }}
+                  aria-hidden="true"
+                />
+              ))}
+
+              {layoutL.items.map((it) => (
+                <div
+                  key={it.uid}
+                  className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
+                    selectedUidL === it.uid ? "selected" : ""
+                  }`}
+                  style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                  title={`${it.name} · ${it.beats} beat`}
+                  draggable
+                  onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedUidL(it.uid);
+                  }}
+                >
+                  <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
+                    {it.glyph}
+                  </span>
+                </div>
+              ))}
+
+              {layoutL.items.length === 0 ? (
+                <div className="noteStripEmpty">Trascina qui i simboli dalla palette.</div>
+              ) : null}
+            </div>
+
+            {selectedItemL ? (
+              <div className="noteEdit" aria-label="Modifica nota mano sinistra">
+                <label>
+                  Tipo
+                  <select
+                    value={selectedItemL.id || "quarter"}
+                    onChange={(e) => updateSeqItem("L", selectedItemL.uid, e.target.value)}
+                    disabled={isPlaying}
+                  >
+                    {NOTE_LIBRARY.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {noteGlyphFromId(n.id)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="btns">
+                  <button
+                    className="danger"
+                    onClick={() => {
+                      removeSeqItem("L", selectedItemL.uid);
+                      setSelectedUidL(null);
                     }}
                     disabled={isPlaying}
                   >
@@ -1179,7 +1328,8 @@ export default function App() {
           </div>
 
           <div className="hint">
-            Tasti rapidi: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap
+            Tasti rapidi: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap SX ·{" "}
+            <span className="kbd">N</span> = Tap DX
           </div>
         </div>
       </div>
