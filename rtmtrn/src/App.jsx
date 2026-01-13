@@ -389,6 +389,9 @@ export default function App() {
   const [playingUidL, setPlayingUidL] = useState(null);
   const [playingUidR, setPlayingUidR] = useState(null);
 
+  const [scoreL, setScoreL] = useState({ perfect: 0, good: 0, bad: 0, total: 0 });
+  const [scoreR, setScoreR] = useState({ perfect: 0, good: 0, bad: 0, total: 0 });
+
   // --- drag UI
   const [dropOverR, setDropOverR] = useState(false);
   const [dropOverL, setDropOverL] = useState(false);
@@ -481,26 +484,26 @@ export default function App() {
 
   const layoutForSequence = useCallback(
     (seq) => {
-    let beatCursor = 0;
-    const total = Math.max(1, durationBeats);
+      let beatCursor = 0;
+      const total = Math.max(1, durationBeats);
 
-    const items = seq.map((s) => {
-      const startBeat = beatCursor;
-      beatCursor += s.beats;
+      const items = seq.map((s) => {
+        const startBeat = beatCursor;
+        beatCursor += s.beats;
 
-      const leftPct = total > 0 ? (startBeat / total) * 100 : 0;
-      const widthPct = total > 0 ? (s.beats / total) * 100 : 0;
+        const leftPct = total > 0 ? (startBeat / total) * 100 : 0;
+        const widthPct = total > 0 ? (s.beats / total) * 100 : 0;
 
-      return {
-        uid: s.uid,
-        id: s.id,
-        glyph: noteGlyphFromItem(s),
-        name: s.name,
-        beats: s.beats,
-        leftPct,
-        widthPct,
-      };
-    });
+        return {
+          uid: s.uid,
+          id: s.id,
+          glyph: noteGlyphFromItem(s),
+          name: s.name,
+          beats: s.beats,
+          leftPct,
+          widthPct,
+        };
+      });
 
       return { total, items };
     },
@@ -649,19 +652,25 @@ export default function App() {
     const base = baseCanvasRef.current;
     const taps = tapsCanvasRef.current;
     const cursor = cursorCanvasRef.current;
-    if (!base || !taps || !cursor) return;
+    const wrap = partitionWrapRef.current;
+    if (!base || !taps || !cursor || !wrap) return;
 
-    const rect = base.getBoundingClientRect();
+    const rect = wrap.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
+
+    // Avoid clearing/redrawing unless something actually changed.
+    if (base.width === w && base.height === h && taps.width === w && taps.height === h && cursor.width === w && cursor.height === h) {
+      return;
+    }
 
     for (const c of [base, taps, cursor]) {
       c.width = w;
       c.height = h;
     }
 
-    redrawPartitionBase();
+    redrawPartitionBase(true);
     redrawTaps();
   }
 
@@ -945,6 +954,9 @@ export default function App() {
     setPlayingUidL(null);
     setPlayingUidR(null);
 
+    setScoreL({ perfect: 0, good: 0, bad: 0, total: 0 });
+    setScoreR({ perfect: 0, good: 0, bad: 0, total: 0 });
+
     setIsPlaying(true);
     isPlayingRef.current = true;
 
@@ -1048,6 +1060,14 @@ export default function App() {
     const msg = `${res.verdict} (${formatOffset(res.offsetMs)})`;
     if (hand === "L") setTapOutL(msg);
     else setTapOutR(msg);
+
+    const bucket = res.verdict === "perfect" ? "perfect" : res.verdict === "good" ? "good" : "bad";
+    const setter = hand === "L" ? setScoreL : setScoreR;
+    setter((prev) => ({
+      ...prev,
+      total: prev.total + 1,
+      [bucket]: (prev[bucket] || 0) + 1,
+    }));
 
     // save + draw dot at tap position inside current loop
     const taps = tapsCanvasRef.current;
@@ -1320,7 +1340,7 @@ export default function App() {
 
       <div className="row">
         <div className="card">
-          <div className="controls">
+          <div className="controls" aria-label="Metronome">
             <div className="ctrlline">
               <label>
                 Beats per second (BPS) — base: <b>quarter note</b>
@@ -1337,198 +1357,131 @@ export default function App() {
 
               <div className="meter">
                 <div className={`led ${ledOn ? "on" : ""}`} aria-label="Visual pulse" />
-                <div className="readout">
-                  <div className="pill">
-                    BPS: <b>{bps.toFixed(2)}</b>
-                  </div>
-                  <div className="pill">
-                    BPM: <b>{bpm}</b>
-                  </div>
-                  <div className="pill">
-                    Beat: <b>{beatOut}</b>
-                  </div>
-                  <div className="pill">
-                    Tap LH (T): <b>{tapOutL}</b>
-                  </div>
-                  <div className="pill">
-                    Tap RH (N): <b>{tapOutR}</b>
-                  </div>
+                <div className="readout" aria-label="Live readouts">
+                  <span className="pill">
+                    Beat <b>{beatOut}</b>
+                  </span>
+                  <span className="pill">
+                    Tap LH (T) <b>{tapOutL}</b>
+                  </span>
+                  <span className="pill">
+                    Tap RH (N) <b>{tapOutR}</b>
+                  </span>
                 </div>
               </div>
+
             </div>
 
             <div className="ctrlline">
               <label>
-                Metronome volume
+                Master volume
                 <input
                   type="range"
                   min="0"
                   max="1"
                   step="0.01"
                   value={vol}
+                  disabled={isPlaying}
                   onChange={(e) => setVol(Number(e.target.value))}
                 />
               </label>
-            </div>
 
-            <div className="ctrlline">
               <label>
-                Time signature (x/4)
-                <input
-                  type="number"
-                  min="1"
-                  max="12"
-                  step="1"
-                  value={beatsPerBar}
+                Beats per bar (time signature)
+                <select
+                  value={Math.max(1, Math.floor(beatsPerBar || 4))}
                   disabled={isPlaying}
                   onChange={(e) => setBeatsPerBar(Number(e.target.value))}
-                />
+                >
+                  {[2, 3, 4, 5, 6, 7].map((n) => (
+                    <option key={n} value={n}>
+                      {n}/4
+                    </option>
+                  ))}
+                </select>
               </label>
             </div>
 
-            <div className="btns">
-              <button className="primary" onClick={start} disabled={isPlaying}>
-                Start
+            <div className="btns" aria-label="Playback and options">
+              <button className="primary" onClick={isPlaying ? stop : start}>
+                {isPlaying ? "Stop" : "Start"}
               </button>
-              <button onClick={stop} disabled={!isPlaying}>
-                Stop
-              </button>
-              <button
-                className="danger"
-                onClick={clearSequence}
-                disabled={isPlaying && (seqR.length > 0 || seqL.length > 0)}
-              >
+              <button onClick={clearSequence} disabled={isPlaying}>
                 Clear
               </button>
-
-              <label className="check">
-                <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
-                Loop
-              </label>
 
               <label className="check">
                 <input
                   type="checkbox"
                   checked={metronome}
-                  onChange={(e) => setMetronome(e.target.checked)}
+                  disabled={isPlaying}
+                  onChange={(e) => setMetronome(Boolean(e.target.checked))}
                 />
-                Metronome (click)
+                Metronome
               </label>
+
+              <label className="check">
+                <input type="checkbox" checked={loop} disabled={isPlaying} onChange={(e) => setLoop(Boolean(e.target.checked))} />
+                Loop
+              </label>
+
+              <span className="pill" aria-label="BPM">
+                BPM <b>{bpm}</b>
+              </span>
             </div>
 
-            <div className="hr" />
-
-            <div className="hint">
-              - Drag notes/rests into the virtual staff.<br />
-              - Press <span className="kbd">T</span> to tap Left Hand and <span className="kbd">N</span> to tap Right Hand.<br />
-              - The partition has two lanes: top = RH, bottom = LH.
-            </div>
           </div>
         </div>
 
         <div className="card">
-          <div className="palette">
+          <div className="palette" aria-label="Palette">
             <div className="hint">
-              <b>Note palette</b> (drag)
+              <b>Palette</b> (drag symbols into the staff)
             </div>
 
-            <div className="paletteGrid">
+            <div className="paletteGrid" role="list">
               {NOTE_LIBRARY.map((n) => (
                 <div
                   key={n.id}
                   className="noteTile"
                   draggable
+                  role="listitem"
                   onDragStart={(e) => onDragStartPalette(e, n.id)}
+                  title={n.name}
                 >
-                  <div className="noteGlyph" aria-label={n.name} title={n.name}>
+                  <div className="noteGlyph" aria-hidden="true">
                     {noteGlyphFromId(n.id)}
                   </div>
-                  <div className="noteMeta">{n.label}</div>
+                  <div className="noteMeta">
+                    {n.beats} beat{n.beats === 1 ? "" : "s"}
+                  </div>
                 </div>
               ))}
-            </div>
-
-            <div className="hr" />
-            <div className="hint">
-              Tip: for syncopations, mix <b>eighths</b> / <b>dotted</b> with <b>sixteenths</b>.
             </div>
           </div>
         </div>
       </div>
 
       <div className="card">
-        <div className="sequence">
-          <div className="hint">
-            <b>Virtual staff</b> — RH: <b>{totalBeatsR.toFixed(2)}</b> · LH: <b>{totalBeatsL.toFixed(2)}</b> · total:{" "}
-            <b>{totalBeats.toFixed(2)}</b> beats
-          </div>
+        <div className="hint">
+          <b>Virtual staff</b> — RH: <b>{totalBeatsR.toFixed(2)}</b> · LH: <b>{totalBeatsL.toFixed(2)}</b> · total:{" "}
+          <b>{totalBeats.toFixed(2)}</b> beats
+        </div>
 
-          <div className="noteStrip" aria-label="Virtual staff editor">
-            <div className="staffTab" aria-label="Right hand staff">
-              <div className="staffHeader">
-                <div className="staffClef" aria-hidden="true">
-                  𝄞
-                </div>
-                <div className="staffTime" aria-label="Time signature">
-                  {Math.max(1, Math.floor(beatsPerBar || 4))}/4
-                </div>
-
-                <div className="staffControls" aria-label="Right hand sound controls">
-                  <button
-                    type="button"
-                    className={showRhVol ? "primary" : ""}
-                    onClick={() => setShowRhVol((v) => !v)}
-                    aria-label="Toggle RH volume"
-                    title="Volume"
-                  >
-                    🔊
-                  </button>
-                  <button
-                    type="button"
-                    className={showRhPitch ? "primary" : ""}
-                    onClick={() => setShowRhPitch((v) => !v)}
-                    aria-label="Toggle RH pitch"
-                    title="Pitch"
-                  >
-                    ♪
-                  </button>
-                </div>
+        <div className="noteStrip" aria-label="Virtual staff editor">
+          <div className="staffTab" aria-label="Right hand staff">
+            <div className="staffLine" aria-label="Right hand staff row">
+              <div className="staffClef" aria-hidden="true">
+                𝄞
+              </div>
+              <div className="staffTime" aria-label="Time signature">
+                {Math.max(1, Math.floor(beatsPerBar || 4))}/4
               </div>
 
-              {showRhVol ? (
-                <div className="staffSliderRow" aria-label="RH volume slider">
-                  <label>
-                    Volume
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      value={noteVolR}
-                      onChange={(e) => setNoteVolR(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              ) : null}
-
-              {showRhPitch ? (
-                <div className="staffSliderRow" aria-label="RH pitch slider">
-                  <label>
-                    Pitch (Hz)
-                    <input
-                      type="range"
-                      min="120"
-                      max="1200"
-                      step="1"
-                      value={toneHzR}
-                      onChange={(e) => setToneHzR(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              ) : null}
-
               <div
-                className={`noteStripTrack ${dropOverR ? "over" : ""} ${dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""}`}
+                className={`noteStripTrack ${dropOverR ? "over" : ""} ${
+                  dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""
+                }`}
                 ref={staffTrackRRef}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1544,6 +1497,7 @@ export default function App() {
                     Release to delete
                   </div>
                 ) : null}
+
                 {Array.from({ length: barsCount + 1 }).map((_, i) => (
                   <div
                     key={`bar-r-${i}`}
@@ -1556,7 +1510,9 @@ export default function App() {
                 {layoutR.items.map((it) => (
                   <div
                     key={it.uid}
-                    className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${dragState?.uid === it.uid ? "dragging" : ""} ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                    className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
+                      dragState?.uid === it.uid ? "dragging" : ""
+                    } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
                     style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                     title={`${it.name} · ${it.beats} beats`}
                     draggable
@@ -1582,79 +1538,87 @@ export default function App() {
                   </div>
                 ))}
 
-                {layoutR.items.length === 0 ? (
-                  <div className="noteStripEmpty">Drag symbols from the palette.</div>
+                {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+              </div>
+
+              <div className="handScore" aria-label="Right hand score">
+                <div className="handScoreTitle">RH</div>
+                <div className="handScoreLine">
+                  Perfect {scoreR.total ? Math.round((scoreR.perfect / scoreR.total) * 100) : 0}%
+                </div>
+                <div className="handScoreLine">Good {scoreR.total ? Math.round((scoreR.good / scoreR.total) * 100) : 0}%</div>
+                <div className="handScoreLine">Bad {scoreR.total ? Math.round((scoreR.bad / scoreR.total) * 100) : 0}%</div>
+              </div>
+
+              <div className="staffControls" aria-label="Right hand sound controls">
+                <button
+                  type="button"
+                  className={showRhVol ? "primary" : ""}
+                  onClick={() => setShowRhVol((v) => !v)}
+                  aria-label="Toggle RH volume"
+                  title="Volume"
+                >
+                  🔊
+                </button>
+                <button
+                  type="button"
+                  className={showRhPitch ? "primary" : ""}
+                  onClick={() => setShowRhPitch((v) => !v)}
+                  aria-label="Toggle RH pitch"
+                  title="Pitch"
+                >
+                  ♪
+                </button>
+
+                {showRhVol || showRhPitch ? (
+                  <div className="staffPopup" role="group" aria-label="RH sound sliders">
+                    {showRhVol ? (
+                      <label>
+                        Vol
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          value={noteVolR}
+                          onChange={(e) => setNoteVolR(Number(e.target.value))}
+                        />
+                      </label>
+                    ) : null}
+                    {showRhPitch ? (
+                      <label>
+                        Hz
+                        <input
+                          type="range"
+                          min="120"
+                          max="1200"
+                          step="1"
+                          value={toneHzR}
+                          onChange={(e) => setToneHzR(Number(e.target.value))}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
-
             </div>
+          </div>
 
-            <div className="hr" />
+          <div className="hr" />
 
-            <div className="staffTab" aria-label="Left hand staff">
-              <div className="staffHeader">
-                <div className="staffClef" aria-hidden="true">
-                  𝄢
-                </div>
-                <div className="staffTime" aria-label="Time signature">
-                  {Math.max(1, Math.floor(beatsPerBar || 4))}/4
-                </div>
-                <div className="staffControls" aria-label="Left hand sound controls">
-                  <button
-                    type="button"
-                    className={showLhVol ? "primary" : ""}
-                    onClick={() => setShowLhVol((v) => !v)}
-                    aria-label="Toggle LH volume"
-                    title="Volume"
-                  >
-                    🔊
-                  </button>
-                  <button
-                    type="button"
-                    className={showLhPitch ? "primary" : ""}
-                    onClick={() => setShowLhPitch((v) => !v)}
-                    aria-label="Toggle LH pitch"
-                    title="Pitch"
-                  >
-                    ♪
-                  </button>
-                </div>
+          <div className="staffTab" aria-label="Left hand staff">
+            <div className="staffLine" aria-label="Left hand staff row">
+              <div className="staffClef" aria-hidden="true">
+                𝄢
+              </div>
+              <div className="staffTime" aria-label="Time signature">
+                {Math.max(1, Math.floor(beatsPerBar || 4))}/4
               </div>
 
-              {showLhVol ? (
-                <div className="staffSliderRow" aria-label="LH volume slider">
-                  <label>
-                    Volume
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.01"
-                      value={noteVolL}
-                      onChange={(e) => setNoteVolL(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              ) : null}
-
-              {showLhPitch ? (
-                <div className="staffSliderRow" aria-label="LH pitch slider">
-                  <label>
-                    Pitch (Hz)
-                    <input
-                      type="range"
-                      min="80"
-                      max="800"
-                      step="1"
-                      value={toneHzL}
-                      onChange={(e) => setToneHzL(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              ) : null}
-
               <div
-                className={`noteStripTrack ${dropOverL ? "over" : ""} ${dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""}`}
+                className={`noteStripTrack ${dropOverL ? "over" : ""} ${
+                  dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""
+                }`}
                 ref={staffTrackLRef}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1670,6 +1634,7 @@ export default function App() {
                     Release to delete
                   </div>
                 ) : null}
+
                 {Array.from({ length: barsCount + 1 }).map((_, i) => (
                   <div
                     key={`bar-l-${i}`}
@@ -1682,7 +1647,9 @@ export default function App() {
                 {layoutL.items.map((it) => (
                   <div
                     key={it.uid}
-                    className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${dragState?.uid === it.uid ? "dragging" : ""} ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                    className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
+                      dragState?.uid === it.uid ? "dragging" : ""
+                    } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
                     style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                     title={`${it.name} · ${it.beats} beats`}
                     draggable
@@ -1708,18 +1675,76 @@ export default function App() {
                   </div>
                 ))}
 
-                {layoutL.items.length === 0 ? (
-                  <div className="noteStripEmpty">Drag symbols from the palette.</div>
-                ) : null}
+                {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
               </div>
 
+              <div className="handScore" aria-label="Left hand score">
+                <div className="handScoreTitle">LH</div>
+                <div className="handScoreLine">
+                  Perfect {scoreL.total ? Math.round((scoreL.perfect / scoreL.total) * 100) : 0}%
+                </div>
+                <div className="handScoreLine">Good {scoreL.total ? Math.round((scoreL.good / scoreL.total) * 100) : 0}%</div>
+                <div className="handScoreLine">Bad {scoreL.total ? Math.round((scoreL.bad / scoreL.total) * 100) : 0}%</div>
+              </div>
+
+              <div className="staffControls" aria-label="Left hand sound controls">
+                <button
+                  type="button"
+                  className={showLhVol ? "primary" : ""}
+                  onClick={() => setShowLhVol((v) => !v)}
+                  aria-label="Toggle LH volume"
+                  title="Volume"
+                >
+                  🔊
+                </button>
+                <button
+                  type="button"
+                  className={showLhPitch ? "primary" : ""}
+                  onClick={() => setShowLhPitch((v) => !v)}
+                  aria-label="Toggle LH pitch"
+                  title="Pitch"
+                >
+                  ♪
+                </button>
+
+                {showLhVol || showLhPitch ? (
+                  <div className="staffPopup" role="group" aria-label="LH sound sliders">
+                    {showLhVol ? (
+                      <label>
+                        Vol
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.01"
+                          value={noteVolL}
+                          onChange={(e) => setNoteVolL(Number(e.target.value))}
+                        />
+                      </label>
+                    ) : null}
+                    {showLhPitch ? (
+                      <label>
+                        Hz
+                        <input
+                          type="range"
+                          min="80"
+                          max="800"
+                          step="1"
+                          value={toneHzL}
+                          onChange={(e) => setToneHzL(Number(e.target.value))}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
             </div>
           </div>
+        </div>
 
-          <div className="hint">
-            Shortcuts: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap LH ·{" "}
-            <span className="kbd">N</span> = Tap RH
-          </div>
+        <div className="hint">
+          Shortcuts: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap LH ·{" "}
+          <span className="kbd">N</span> = Tap RH
         </div>
       </div>
 

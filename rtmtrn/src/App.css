@@ -21,7 +21,7 @@ body {
 }
 
 .wrap {
-  max-width: 1100px;
+  max-width: none;
   margin: 0 auto;
   padding: 18px;
   display: grid;
@@ -153,7 +153,8 @@ button:disabled {
   color: var(--muted);
   display: flex;
   gap: 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 
 .pill {
@@ -161,10 +162,12 @@ button:disabled {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
 }
 
 .pill b {
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 
 .palette,
@@ -175,13 +178,19 @@ button:disabled {
 
 .paletteGrid {
   display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@media (max-width: 920px) {
+  .paletteGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 520px) {
   .paletteGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -190,9 +199,11 @@ button:disabled {
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.05);
   border-radius: 12px;
-  padding: 10px;
+  padding: 8px;
   display: grid;
-  gap: 6px;
+  gap: 4px;
+  justify-items: center;
+  align-content: center;
   cursor: grab;
 }
 
@@ -201,7 +212,7 @@ button:disabled {
 }
 
 .noteGlyph {
-  font-size: 26px;
+  font-size: 22px;
   line-height: 1;
   color: var(--ink);
   letter-spacing: 0.2px;
@@ -216,6 +227,7 @@ button:disabled {
 .noteMeta {
   font-size: 12px;
   color: var(--muted);
+  text-align: center;
 }
 
 .dropZone {
@@ -335,7 +347,7 @@ button:disabled {
 
 .noteStripTrack {
   position: relative;
-  height: 44px;
+  height: 36px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px dashed rgba(255, 255, 255, 0.14);
@@ -381,14 +393,14 @@ button:disabled {
 
 .noteStripItem {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
+  top: 4px;
+  bottom: 4px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   display: flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 6px;
   min-width: 12px;
   overflow: hidden;
 }
@@ -405,7 +417,7 @@ button:disabled {
 }
 
 .noteStripGlyph {
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
   color: var(--ink);
   letter-spacing: 0.2px;
@@ -424,7 +436,76 @@ button:disabled {
 
 .staffTab {
   display: grid;
+  gap: 6px;
+}
+
+.staffLine {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto auto;
   gap: 10px;
+  align-items: center;
+}
+
+.staffClef {
+  font-size: 18px;
+  width: 22px;
+  text-align: center;
+  opacity: 0.95;
+}
+
+.staffTime {
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 44px;
+}
+
+.handScore {
+  min-width: 120px;
+  font-size: 12px;
+  color: var(--muted);
+  display: grid;
+  gap: 2px;
+}
+
+.handScoreTitle {
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.handScoreLine {
+  white-space: nowrap;
+}
+
+.staffControls {
+  position: relative;
+}
+
+.staffPopup {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 25, 38, 0.98);
+  min-width: 180px;
+}
+
+.staffPopup label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.staffPopup input[type="range"] {
+  width: 100%;
 }
 
 .staffHeader {
