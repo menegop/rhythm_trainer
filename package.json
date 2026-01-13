@@ -1,4 +1,11 @@
 {
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix rtmtrn run dev",
+    "build": "npm --prefix rtmtrn run build",
+    "preview": "npm --prefix rtmtrn run preview",
+    "lint": "npm --prefix rtmtrn run lint"
+  },
   "dependencies": {
     "vite": "^7.3.1"
   }

@@ -15,6 +15,51 @@ const NOTE_LIBRARY = [
   { id: "e_d", name: "Croma puntata", beats: 0.75, label: "0.75 beat (×1.5)" },
 ];
 
+function noteGlyphFromId(noteId) {
+  // Unicode musical symbols (best-effort across platforms)
+  // whole: 𝅝  half: 𝅗𝅥  quarter: ♩  eighth: ♪  sixteenth: 𝅘𝅥𝅯
+  const dot = "·";
+
+  switch (noteId) {
+    case "whole":
+      return "𝅝";
+    case "half":
+      return "𝅗𝅥";
+    case "quarter":
+      return "♩";
+    case "eighth":
+      return "♪";
+    case "sixteenth":
+      return "𝅘𝅥𝅯";
+    case "half_d":
+      return `𝅗𝅥${dot}`;
+    case "q_d":
+      return `♩${dot}`;
+    case "e_d":
+      return `♪${dot}`;
+    default:
+      return "♪";
+  }
+}
+
+function noteGlyphFromItem(item) {
+  if (item?.id) return noteGlyphFromId(item.id);
+
+  // Back-compat for sequences created before we stored note id.
+  const beats = item?.beats;
+  const name = String(item?.name || "").toLowerCase();
+
+  if (beats === 4) return "𝅝";
+  if (beats === 2) return "𝅗𝅥";
+  if (beats === 1) return "♩";
+  if (beats === 0.5) return "♪";
+  if (beats === 0.25) return "𝅘𝅥𝅯";
+  if (beats === 3 || name.includes("punt")) return `𝅗𝅥·`;
+  if (beats === 1.5) return `♩·`;
+  if (beats === 0.75) return `♪·`;
+  return "♪";
+}
+
 // ============================
 // Small helpers
 // ============================
@@ -56,6 +101,7 @@ export default function App() {
   const [vol, setVol] = useState(0.6);
   const [noteVol, setNoteVol] = useState(0.6);
   const [toneHz, setToneHz] = useState(440);
+  const [beatsPerBar, setBeatsPerBar] = useState(4); // e.g. 4/4, 3/4 (denominator fixed to 4)
   const [loop, setLoop] = useState(true);
   const [metronome, setMetronome] = useState(true);
 
@@ -102,23 +148,66 @@ export default function App() {
   const volRef = useRef(0.6);
   const noteVolRef = useRef(0.6);
   const toneHzRef = useRef(440);
+  const beatsPerBarRef = useRef(4);
   const sequenceRef = useRef([]);
 
   // ============================
   // Canvas refs + drawing state
   // ============================
   const baseCanvasRef = useRef(null);
+  const tapsCanvasRef = useRef(null);
   const cursorCanvasRef = useRef(null);
   const partitionWrapRef = useRef(null);
 
   const lastCursorXRef = useRef(0);
   const lastClearedXRef = useRef(0);
 
+  // Tap dots tracking (separate overlay canvas)
+  const tapEventsRef = useRef([]); // { loopNo, x, verdict }
+  const loopNoRef = useRef(0);
+  const clearedPrevUntilXRef = useRef(0);
+
   // ============================
   // Derived
   // ============================
   const bpm = useMemo(() => Math.round(bps * 60), [bps]);
   const secondsPerBeat = useMemo(() => 1 / Math.max(0.0001, bps), [bps]);
+
+  const barsCount = useMemo(() => {
+    const bpb = Math.max(1, Math.floor(beatsPerBar || 4));
+    const needed = totalBeats > 0 ? Math.ceil(totalBeats / bpb) : 1;
+    return Math.max(1, needed);
+  }, [totalBeats, beatsPerBar]);
+
+  const durationBeats = useMemo(() => {
+    const bpb = Math.max(1, Math.floor(beatsPerBar || 4));
+    return Math.max(1, barsCount * bpb);
+  }, [barsCount, beatsPerBar]);
+
+  const sequenceLayout = useMemo(() => {
+    let beatCursor = 0;
+    // Use full-bars length so the strip includes the trailing rest to complete the last bar
+    const total = Math.max(1, durationBeats);
+
+    const items = sequence.map((s) => {
+      const startBeat = beatCursor;
+      beatCursor += s.beats;
+
+      const leftPct = total > 0 ? (startBeat / total) * 100 : 0;
+      const widthPct = total > 0 ? (s.beats / total) * 100 : 0;
+
+      return {
+        uid: s.uid,
+        glyph: noteGlyphFromItem(s),
+        name: s.name,
+        beats: s.beats,
+        leftPct,
+        widthPct,
+      };
+    });
+
+    return { total, items };
+  }, [sequence, durationBeats]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -147,6 +236,10 @@ export default function App() {
   useEffect(() => {
     toneHzRef.current = toneHz;
   }, [toneHz]);
+
+  useEffect(() => {
+    beatsPerBarRef.current = Math.max(1, Math.floor(beatsPerBar || 4));
+  }, [beatsPerBar]);
 
   useEffect(() => {
     sequenceRef.current = sequence;
@@ -228,7 +321,10 @@ export default function App() {
   // ============================
   function computeExpectedOnsets(localSequence) {
     const total = localSequence.reduce((a, s) => a + s.beats, 0);
-    const durationSec = Math.max(0.001, total * secondsPerBeat);
+    const bpb = Math.max(1, Math.floor(beatsPerBarRef.current || 4));
+    const bars = total > 0 ? Math.max(1, Math.ceil(total / bpb)) : 1;
+    const durBeats = Math.max(1, bars * bpb);
+    const durationSec = Math.max(0.001, durBeats * secondsPerBeat);
 
     let accBeats = 0;
     const onsets = localSequence.map((s) => {
@@ -237,7 +333,7 @@ export default function App() {
       return t;
     });
 
-    return { durationSec, onsets };
+    return { durationSec, onsets, bars, durBeats };
   }
 
   // ============================
@@ -245,20 +341,22 @@ export default function App() {
   // ============================
   function resizeCanvases() {
     const base = baseCanvasRef.current;
+    const taps = tapsCanvasRef.current;
     const cursor = cursorCanvasRef.current;
-    if (!base || !cursor) return;
+    if (!base || !taps || !cursor) return;
 
     const rect = base.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
 
-    for (const c of [base, cursor]) {
+    for (const c of [base, taps, cursor]) {
       c.width = w;
       c.height = h;
     }
 
     redrawPartitionBase();
+    redrawTaps();
   }
 
   useEffect(() => {
@@ -305,12 +403,23 @@ export default function App() {
     ctx.lineTo(w, y);
     ctx.stroke();
 
-    // expected ticks
+    // expected ticks + bar lines
     if (sequence.length > 0) {
-      const { durationSec, onsets } = computeExpectedOnsets(sequence);
+      const { durationSec, onsets, bars } = computeExpectedOnsets(sequence);
 
       loopDurationSecRef.current = durationSec;
       expectedOnsetsSecRef.current = onsets;
+
+      // bar lines (including final bar line)
+      ctx.strokeStyle = "rgba(255,255,255,0.14)";
+      ctx.lineWidth = Math.max(1, Math.round(dpr));
+      for (let i = 0; i <= bars; i += 1) {
+        const x = Math.round((i / bars) * w);
+        ctx.beginPath();
+        ctx.moveTo(x, y - Math.round(h * 0.28));
+        ctx.lineTo(x, y + Math.round(h * 0.28));
+        ctx.stroke();
+      }
 
       ctx.strokeStyle = getCssVar("--acc");
       ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
@@ -325,73 +434,24 @@ export default function App() {
     } else {
       loopDurationSecRef.current = 0.001;
       expectedOnsetsSecRef.current = [];
+
+      // bar lines for empty sequence (one bar)
+      const bars = 1;
+      ctx.strokeStyle = "rgba(255,255,255,0.14)";
+      ctx.lineWidth = Math.max(1, Math.round(dpr));
+      for (let i = 0; i <= bars; i += 1) {
+        const x = Math.round((i / bars) * w);
+        ctx.beginPath();
+        ctx.moveTo(x, y - Math.round(h * 0.28));
+        ctx.lineTo(x, y + Math.round(h * 0.28));
+        ctx.stroke();
+      }
     }
 
     if (resetClear) {
       lastClearedXRef.current = 0;
       lastCursorXRef.current = 0;
     }
-  }
-
-  function clearBehindCursor(cursorX) {
-    const base = baseCanvasRef.current;
-    if (!base) return;
-
-    const ctx = base.getContext("2d");
-    const w = base.width;
-    const h = base.height;
-
-    const last = lastClearedXRef.current;
-    if (cursorX <= last) return;
-
-    // Salva i dati dell'immagine nella regione da cancellare
-    const imageData = ctx.getImageData(last, 0, cursorX - last, h);
-    const data = imageData.data;
-
-    // Calcola il colore CSS delle barre blu (expected ticks)
-    const accColor = getCssVar("--acc");
-    const rgb = parseRgbColor(accColor);
-
-    // Cancella i pixel che NON sono barre blu
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const a = data[i + 3];
-
-      // Se il pixel non è della baseline o delle barre blu, lo cancelliamo
-      if (a > 0) {
-        const isTick = rgb && Math.abs(r - rgb.r) < 30 && Math.abs(g - rgb.g) < 30 && Math.abs(b - rgb.b) < 30;
-        const isBaseline = r > 200 && g > 200 && b > 200 && a < 100; // baseline grigia semi-trasparente
-        
-        if (!isTick && !isBaseline) {
-          // Cancella questo pixel (è un pallino colorato)
-          data[i + 3] = 0;
-        }
-      }
-    }
-
-    // Prima cancella tutto, poi ridisegna solo le barre
-    ctx.clearRect(last, 0, cursorX - last, h);
-    ctx.putImageData(imageData, last, 0);
-
-    lastClearedXRef.current = Math.min(cursorX, w);
-  }
-
-  function parseRgbColor(color) {
-    if (!color) return null;
-    // Converte colori hex come #5dd6ff in RGB
-    if (color.startsWith("#")) {
-      const hex = color.slice(1);
-      if (hex.length === 6) {
-        return {
-          r: parseInt(hex.slice(0, 2), 16),
-          g: parseInt(hex.slice(2, 4), 16),
-          b: parseInt(hex.slice(4, 6), 16),
-        };
-      }
-    }
-    return null;
   }
 
   function drawCursor(x) {
@@ -406,19 +466,18 @@ export default function App() {
     ctx.clearRect(0, 0, w, h);
     ctx.strokeStyle = "rgba(255,255,255,0.85)";
     ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
+
+    const half = ctx.lineWidth / 2;
+    const clampedX = Math.min(w - half, Math.max(half, x));
+
     ctx.beginPath();
-    ctx.moveTo(Math.round(x) + 0.5, 0);
-    ctx.lineTo(Math.round(x) + 0.5, h);
+    ctx.moveTo(clampedX, 0);
+    ctx.lineTo(clampedX, h);
     ctx.stroke();
   }
 
-  function drawTapDot(x, verdict) {
-    const base = baseCanvasRef.current;
-    if (!base) return;
-
-    const ctx = base.getContext("2d");
-    const h = base.height;
-    const y = Math.round(h * 0.58);
+  function drawTapDotOnCtx(ctx, canvasHeight, x, verdict) {
+    const y = Math.round(canvasHeight * 0.58);
     const dpr = window.devicePixelRatio || 1;
 
     let color = getCssVar("--bad");
@@ -432,6 +491,29 @@ export default function App() {
     ctx.fill();
   }
 
+  function redrawTaps() {
+    const taps = tapsCanvasRef.current;
+    if (!taps) return;
+
+    const ctx = taps.getContext("2d");
+    const w = taps.width;
+    const h = taps.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    const currentLoop = loopNoRef.current;
+    const prevLoop = currentLoop - 1;
+    const clearedPrevUntilX = clearedPrevUntilXRef.current;
+
+    // keep only current + previous loop
+    tapEventsRef.current = tapEventsRef.current.filter((e) => e.loopNo >= prevLoop);
+
+    for (const e of tapEventsRef.current) {
+      if (e.loopNo === prevLoop && e.x <= clearedPrevUntilX) continue;
+      drawTapDotOnCtx(ctx, h, e.x, e.verdict);
+    }
+  }
+
   // ============================
   // Scheduler
   // ============================
@@ -439,7 +521,7 @@ export default function App() {
     queuedBeatsRef.current.push({ time, beatNumber: beatIndexRef.current + 1 });
 
     if (metronomeRef.current) {
-      const accent = beatIndexRef.current % 4 === 0;
+      const accent = beatIndexRef.current % beatsPerBarRef.current === 0;
       clickSound(time, accent);
     }
 
@@ -464,7 +546,10 @@ export default function App() {
     if (seqIndexRef.current >= seq.length) {
       if (loopRef.current) {
         seqIndexRef.current = 0;
-        loopStartTimeRef.current += loopDurationSecRef.current;
+        // The loop can be longer than the sequence (we round up to full bars).
+        // So we do NOT move loopStartTimeRef here (that would freeze the cursor).
+        // Instead, jump the next note to the next loop boundary.
+        nextNoteTimeRef.current = loopStartTimeRef.current + loopDurationSecRef.current;
       } else {
         stop();
       }
@@ -505,7 +590,7 @@ export default function App() {
       expectedOnsetsSecRef.current = onsets;
     } else {
       // Metronomo-only: give a sensible loop length (1 bar = 4 beats)
-      loopDurationSecRef.current = Math.max(0.001, 4 * secondsPerBeatRef.current);
+      loopDurationSecRef.current = Math.max(0.001, beatsPerBarRef.current * secondsPerBeatRef.current);
       expectedOnsetsSecRef.current = [];
     }
     redrawPartitionBase(true);
@@ -527,6 +612,15 @@ export default function App() {
 
     lastClearedXRef.current = 0;
     lastCursorXRef.current = 0;
+    loopNoRef.current = 0;
+    clearedPrevUntilXRef.current = 0;
+    tapEventsRef.current = [];
+
+    const taps = tapsCanvasRef.current;
+    if (taps) {
+      const tctx = taps.getContext("2d");
+      tctx.clearRect(0, 0, taps.width, taps.height);
+    }
 
     setTapOut("—");
     setBeatOut("—");
@@ -559,6 +653,13 @@ export default function App() {
     if (cursor) {
       const ctx = cursor.getContext("2d");
       ctx.clearRect(0, 0, cursor.width, cursor.height);
+    }
+
+    // clear taps canvas
+    const taps = tapsCanvasRef.current;
+    if (taps) {
+      const ctx = taps.getContext("2d");
+      ctx.clearRect(0, 0, taps.width, taps.height);
     }
   }
 
@@ -624,17 +725,18 @@ export default function App() {
 
     setTapOut(`${res.verdict} (${formatOffset(res.offsetMs)})`);
 
-    // draw dot at tap position inside current loop
-    const base = baseCanvasRef.current;
-    if (!base) return;
+    // save + draw dot at tap position inside current loop
+    const taps = tapsCanvasRef.current;
+    if (!taps) return;
 
-    const w = base.width;
+    const w = taps.width;
     const loopDur = loopDurationSecRef.current;
     const loopStart = loopStartTimeRef.current;
 
     const rel = mod(tapTime - loopStart, loopDur);
-    const x = Math.round((rel / loopDur) * w);
-    drawTapDot(x, res.verdict);
+    const x = Math.min(w - 1, Math.max(0, Math.floor((rel / loopDur) * w)));
+    tapEventsRef.current.push({ loopNo: loopNoRef.current, x, verdict: res.verdict });
+    redrawTaps();
   }
 
   // ============================
@@ -679,14 +781,20 @@ export default function App() {
           if (phase < 0) phase = 0;
 
           const frac = mod(phase, 1);
-          const cursorX = Math.round(frac * w);
+          const cursorX = Math.min(w - 1, Math.max(0, Math.floor(frac * w)));
 
           if (cursorX < lastCursorXRef.current) {
-            // wrapped: redraw expected ticks and reset clear
-            redrawPartitionBase(true);
+            // wrapped: next loop; clear only previous-loop dots gradually
+            loopNoRef.current += 1;
+            clearedPrevUntilXRef.current = 0;
+
+            // Advance the loop start to keep it near "now" (also keeps tap scoring stable).
+            const loopsPassed = Math.max(1, Math.floor(elapsed / loopDur));
+            loopStartTimeRef.current = loopStart + loopsPassed * loopDur;
           }
 
-          clearBehindCursor(cursorX);
+          clearedPrevUntilXRef.current = cursorX;
+          redrawTaps();
           drawCursor(cursorX);
 
           lastCursorXRef.current = cursorX;
@@ -752,7 +860,7 @@ export default function App() {
       const def = NOTE_LIBRARY.find((n) => n.id === payload.noteId);
       if (!def) return;
 
-      setSequence((prev) => [...prev, { uid: uid(), name: def.name, beats: def.beats }]);
+      setSequence((prev) => [...prev, { uid: uid(), id: def.id, name: def.name, beats: def.beats }]);
       return;
     }
 
@@ -866,6 +974,19 @@ export default function App() {
                   onChange={(e) => setToneHz(Number(e.target.value))}
                 />
               </label>
+
+              <label>
+                Misura (x/4)
+                <input
+                  type="number"
+                  min="1"
+                  max="12"
+                  step="1"
+                  value={beatsPerBar}
+                  disabled={isPlaying}
+                  onChange={(e) => setBeatsPerBar(Number(e.target.value))}
+                />
+              </label>
             </div>
 
             <div className="btns">
@@ -966,6 +1087,35 @@ export default function App() {
             ))}
           </div>
 
+          <div className="noteStrip" aria-label="Scrittura note (senza pentagramma)">
+            {sequenceLayout.items.length === 0 ? (
+              <div className="noteStripEmpty">Trascina le note sopra per vedere la scrittura.</div>
+            ) : (
+              <div className="noteStripTrack">
+                {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                  <div
+                    key={`bar-${i}`}
+                    className="noteStripBar"
+                    style={{ left: `${(i / barsCount) * 100}%` }}
+                    aria-hidden="true"
+                  />
+                ))}
+                {sequenceLayout.items.map((it) => (
+                  <div
+                    key={it.uid}
+                    className={`noteStripItem ${playingUid === it.uid ? "playing" : ""}`}
+                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                    title={`${it.name} · ${it.beats} beat`}
+                  >
+                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beat`}>
+                      {it.glyph}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="hint">
             Tasti rapidi: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap
           </div>
@@ -979,6 +1129,7 @@ export default function App() {
 
         <div className="partitionWrap" ref={partitionWrapRef}>
           <canvas ref={baseCanvasRef} className="partitionCanvas" />
+          <canvas ref={tapsCanvasRef} className="partitionCanvas taps" />
           <canvas ref={cursorCanvasRef} className="partitionCanvas cursor" />
         </div>
 

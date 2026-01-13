@@ -299,9 +299,74 @@ button:disabled {
   height: 120px;
 }
 
+.partitionCanvas.taps {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .partitionCanvas.cursor {
   position: absolute;
   inset: 0;
+}
+
+/* Note strip (no staff) */
+.noteStrip {
+  margin-top: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  padding: 10px;
+}
+
+.noteStripEmpty {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.noteStripTrack {
+  position: relative;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.noteStripBar {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.noteStripItem {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  min-width: 12px;
+  overflow: hidden;
+}
+
+.noteStripItem.playing {
+  border-color: rgba(46, 229, 157, 0.5);
+  background: rgba(46, 229, 157, 0.12);
+}
+
+.noteStripGlyph {
+  font-size: 18px;
+  line-height: 1;
+  color: var(--ink);
+  letter-spacing: 0.2px;
+  font-family: "Segoe UI Symbol", "Noto Music", "Noto Sans Symbols 2", system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+  white-space: nowrap;
 }
 
 .partitionLegend {
