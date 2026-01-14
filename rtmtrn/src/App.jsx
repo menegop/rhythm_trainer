@@ -1589,12 +1589,25 @@ export default function App() {
                     />
                   ))}
 
+                  <div className="noteStripOverlayBack" aria-hidden="true" ref={partitionWrapRRef}>
+                    {onsetsBeatsR.map((b, i) => (
+                      <div
+                        key={`pt-onset-r-${i}`}
+                        className="timelineTick"
+                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+                  </div>
+
                   {layoutR.items.map((it) => (
                     <div
                       key={it.uid}
                       className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
                         dragState?.uid === it.uid ? "dragging" : ""
-                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
+                        isRestId(it.id) ? "rest" : ""
+                      }`}
                       style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                       title={`${it.name} · ${it.beats} beats`}
                       draggable
@@ -1620,29 +1633,7 @@ export default function App() {
                     </div>
                   ))}
 
-                  {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
-                </div>
-
-                <div className="handPartitionWrap" aria-label="Right hand timing bar">
-                  <div className="handTimeline" ref={partitionWrapRRef}>
-                    {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                      <div
-                        key={`pt-bar-r-${i}`}
-                        className="timelineBar"
-                        style={{ left: `${(i / barsCount) * 100}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-
-                    {onsetsBeatsR.map((b, i) => (
-                      <div
-                        key={`pt-onset-r-${i}`}
-                        className="timelineTick"
-                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-
+                  <div className="noteStripOverlayFront" aria-hidden="true">
                     {tapDotsR.map((d) => (
                       <div
                         key={d.id}
@@ -1659,6 +1650,8 @@ export default function App() {
                       style={{ opacity: showPlayhead ? 1 : 0 }}
                     />
                   </div>
+
+                  {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
                 </div>
               </div>
 
@@ -1766,12 +1759,25 @@ export default function App() {
                     />
                   ))}
 
+                  <div className="noteStripOverlayBack" aria-hidden="true" ref={partitionWrapLRef}>
+                    {onsetsBeatsL.map((b, i) => (
+                      <div
+                        key={`pt-onset-l-${i}`}
+                        className="timelineTick"
+                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+                  </div>
+
                   {layoutL.items.map((it) => (
                     <div
                       key={it.uid}
                       className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
                         dragState?.uid === it.uid ? "dragging" : ""
-                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
+                        isRestId(it.id) ? "rest" : ""
+                      }`}
                       style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                       title={`${it.name} · ${it.beats} beats`}
                       draggable
@@ -1797,29 +1803,7 @@ export default function App() {
                     </div>
                   ))}
 
-                  {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
-                </div>
-
-                <div className="handPartitionWrap" aria-label="Left hand timing bar">
-                  <div className="handTimeline" ref={partitionWrapLRef}>
-                    {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                      <div
-                        key={`pt-bar-l-${i}`}
-                        className="timelineBar"
-                        style={{ left: `${(i / barsCount) * 100}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-
-                    {onsetsBeatsL.map((b, i) => (
-                      <div
-                        key={`pt-onset-l-${i}`}
-                        className="timelineTick"
-                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
-
+                  <div className="noteStripOverlayFront" aria-hidden="true">
                     {tapDotsL.map((d) => (
                       <div
                         key={d.id}
@@ -1836,6 +1820,8 @@ export default function App() {
                       style={{ opacity: showPlayhead ? 1 : 0 }}
                     />
                   </div>
+
+                  {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
                 </div>
               </div>
 

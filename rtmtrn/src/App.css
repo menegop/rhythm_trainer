@@ -342,28 +342,12 @@ button:disabled {
 .partitionCanvas {
   display: block;
   width: 100%;
-  height: 100%;
+  heighnntntnnnt: 100%;
 }
 
 .staffTrackStack {
   display: grid;
   gap: 6px;
-}
-
-.handPartitionWrap {
-  position: relative;
-  width: 100%;
-  height: 22px;
-  border-radius: 12px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.02);
-}
-
-.handTimeline {
-  position: relative;
-  width: 100%;
-  height: 100%;
 }
 
 .timelineBar {
@@ -377,12 +361,13 @@ button:disabled {
 
 .timelineTick {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
-  width: 3px;
-  transform: translateX(-1.5px);
-  background: var(--acc);
+  top: 28px;
+  bottom: 28px;
+  width: 4px;
+  transform: translateX(-2px);
+  background: rgba(93, 214, 255, 0.95);
   border-radius: 3px;
+  z-index: 2;
 }
 
 .timelineCursor {
@@ -452,11 +437,26 @@ button:disabled {
 
 .noteStripTrack {
   position: relative;
-  height: 36px;
+  height: 80px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px dashed rgba(255, 255, 255, 0.14);
   overflow: hidden;
+}
+
+.noteStripOverlayBack,
+.noteStripOverlayFront {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.noteStripOverlayBack {
+  z-index: 2;
+}
+
+.noteStripOverlayFront {
+  z-index: 4;
 }
 
 .noteStripTrack.over {
@@ -477,6 +477,7 @@ button:disabled {
   font-size: 12px;
   color: var(--bad);
   pointer-events: none;
+  z-index: 6;
 }
 
 .noteStripTrack .noteStripEmpty {
@@ -486,20 +487,23 @@ button:disabled {
   align-items: center;
   justify-content: center;
   pointer-events: none;
+  z-index: 6;
 }
 
 .noteStripBar {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
-  width: 1px;
-  background: rgba(255, 255, 255, 0.18);
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.72);
+  transform: translateX(-1px);
+  z-index: 0;
 }
 
 .noteStripItem {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  top: 12px;
+  bottom: 12px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
@@ -508,6 +512,17 @@ button:disabled {
   padding: 0 6px;
   min-width: 12px;
   overflow: hidden;
+  z-index: 3;
+}
+
+.noteStripItem.rest {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  opacity: 0.75;
+}
+
+.noteStripItem.rest .noteStripGlyph {
+  color: rgba(232, 238, 252, 0.72);
 }
 
 .noteStripItem.playing {
@@ -522,7 +537,7 @@ button:disabled {
 }
 
 .noteStripGlyph {
-  font-size: 16px;
+  font-size: 48px;
   line-height: 1;
   color: var(--ink);
   letter-spacing: 0.2px;
