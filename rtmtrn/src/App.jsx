@@ -179,6 +179,15 @@ const SCHEDULE_AHEAD_SEC = 0.12;
 const PERFECT_MS = 20;
 const GOOD_MS = 60;
 
+const TEMPO_PRESETS = [
+  { id: "largo", label: "Largo", bpm: 50 },
+  { id: "adagio", label: "Adagio", bpm: 66 },
+  { id: "andante", label: "Andante", bpm: 84 },
+  { id: "moderato", label: "Moderato", bpm: 108 },
+  { id: "allegro", label: "Allegro", bpm: 132 },
+  { id: "presto", label: "Presto", bpm: 168 },
+];
+
 // ============================
 // Main App
 // ============================
@@ -193,6 +202,9 @@ export default function App() {
   const [beatsPerBar, setBeatsPerBar] = useState(4); // e.g. 4/4, 3/4 (denominator fixed to 4)
   const [loop, setLoop] = useState(true);
   const [metronome, setMetronome] = useState(true);
+  const [tempoPresetId, setTempoPresetId] = useState("custom");
+  const [showPlayhead, setShowPlayhead] = useState(true);
+  const [countInBar, setCountInBar] = useState(false);
 
   // --- rhythm library
   const [rhythmName, setRhythmName] = useState("");
@@ -445,6 +457,8 @@ export default function App() {
   const isPlayingRef = useRef(false);
   const metronomeRef = useRef(true);
   const loopRef = useRef(true);
+  const showPlayheadRef = useRef(true);
+  const countInBarRef = useRef(false);
   const secondsPerBeatRef = useRef(0.5);
   const volRef = useRef(0.6);
   const noteVolRRef = useRef(0.7);
@@ -543,6 +557,14 @@ export default function App() {
   useEffect(() => {
     metronomeRef.current = metronome;
   }, [metronome]);
+
+  useEffect(() => {
+    showPlayheadRef.current = showPlayhead;
+  }, [showPlayhead]);
+
+  useEffect(() => {
+    countInBarRef.current = countInBar;
+  }, [countInBar]);
 
   useEffect(() => {
     loopRef.current = loop;
@@ -844,7 +866,8 @@ export default function App() {
   function scheduleBeat(time) {
     queuedBeatsRef.current.push({ time, beatNumber: beatIndexRef.current + 1 });
 
-    if (metronomeRef.current) {
+    const inCountIn = time + 1e-6 < loopStartTimeRef.current;
+    if (metronomeRef.current || inCountIn) {
       const accent = beatIndexRef.current % beatsPerBarRef.current === 0;
       clickSound(time, accent);
     }
@@ -929,10 +952,15 @@ export default function App() {
     const now = ctx.currentTime;
 
     const startTime = now + 0.05;
-    loopStartTimeRef.current = startTime;
 
-    nextNoteTimeRRef.current = startTime;
-    nextNoteTimeLRef.current = startTime;
+    const countInBeats = countInBarRef.current ? beatsPerBarRef.current : 0;
+    const countInSec = countInBeats * secondsPerBeatRef.current;
+
+    // Notes start after the count-in.
+    loopStartTimeRef.current = startTime + countInSec;
+
+    nextNoteTimeRRef.current = loopStartTimeRef.current;
+    nextNoteTimeLRef.current = loopStartTimeRef.current;
     nextBeatTimeRef.current = startTime;
 
     seqIndexRRef.current = 0;
@@ -1150,8 +1178,10 @@ export default function App() {
           clearedPrevUntilFracRef.current = frac;
 
           const pct = `${Math.min(100, Math.max(0, frac * 100))}%`;
-          if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = pct;
-          if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = pct;
+          if (showPlayheadRef.current) {
+            if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = pct;
+            if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = pct;
+          }
 
           lastCursorFracRef.current = frac;
         }
@@ -1356,8 +1386,34 @@ export default function App() {
                   step="0.05"
                   value={bps}
                   disabled={isPlaying}
-                  onChange={(e) => setBps(Number(e.target.value))}
+                  onChange={(e) => {
+                    setTempoPresetId("custom");
+                    setBps(Number(e.target.value));
+                  }}
                 />
+
+                <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>Tempo (preset)</span>
+                  <select
+                    value={tempoPresetId}
+                    disabled={isPlaying}
+                    onChange={(e) => {
+                      const id = String(e.target.value);
+                      setTempoPresetId(id);
+                      if (id === "custom") return;
+                      const preset = TEMPO_PRESETS.find((p) => p.id === id);
+                      if (!preset) return;
+                      setBps(preset.bpm / 60);
+                    }}
+                  >
+                    <option value="custom">Custom</option>
+                    {TEMPO_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label} — {p.bpm} BPM
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </label>
 
               <div className="meter">
@@ -1428,6 +1484,26 @@ export default function App() {
               <label className="check">
                 <input type="checkbox" checked={loop} disabled={isPlaying} onChange={(e) => setLoop(Boolean(e.target.checked))} />
                 Loop
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={countInBar}
+                  disabled={isPlaying}
+                  onChange={(e) => setCountInBar(Boolean(e.target.checked))}
+                />
+                Battuta introduzione
+              </label>
+
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={showPlayhead}
+                  disabled={isPlaying}
+                  onChange={(e) => setShowPlayhead(Boolean(e.target.checked))}
+                />
+                Mostra cursore
               </label>
 
               <span className="pill" aria-label="BPM">
@@ -1576,7 +1652,12 @@ export default function App() {
                       />
                     ))}
 
-                    <div ref={timelineCursorRRef} className="timelineCursor" aria-hidden="true" />
+                    <div
+                      ref={timelineCursorRRef}
+                      className="timelineCursor"
+                      aria-hidden="true"
+                      style={{ opacity: showPlayhead ? 1 : 0 }}
+                    />
                   </div>
                 </div>
               </div>
@@ -1748,7 +1829,12 @@ export default function App() {
                       />
                     ))}
 
-                    <div ref={timelineCursorLRef} className="timelineCursor" aria-hidden="true" />
+                    <div
+                      ref={timelineCursorLRef}
+                      className="timelineCursor"
+                      aria-hidden="true"
+                      style={{ opacity: showPlayhead ? 1 : 0 }}
+                    />
                   </div>
                 </div>
               </div>
