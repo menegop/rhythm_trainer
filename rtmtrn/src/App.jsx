@@ -66,6 +66,16 @@ function isRestId(noteId) {
   return String(noteId || "").startsWith("rest_");
 }
 
+function computeOnsetsBeats(localSequence) {
+  let accBeats = 0;
+  const onsets = [];
+  for (const s of localSequence || []) {
+    if (s && !isRestId(s?.id)) onsets.push(accBeats);
+    accBeats += s?.beats || 0;
+  }
+  return onsets;
+}
+
 function noteGlyphFromId(noteId) {
   // Unicode musical symbols (best-effort across platforms)
   // whole: 𝅝  half: 𝅗𝅥  quarter: ♩  eighth: ♪  sixteenth: 𝅘𝅥𝅯
@@ -448,21 +458,31 @@ export default function App() {
   // ============================
   // Canvas refs + drawing state
   // ============================
-  const baseCanvasRef = useRef(null);
-  const tapsCanvasRef = useRef(null);
-  const cursorCanvasRef = useRef(null);
-  const partitionWrapRef = useRef(null);
+  const baseCanvasRRef = useRef(null);
+  const tapsCanvasRRef = useRef(null);
+  const cursorCanvasRRef = useRef(null);
+  const partitionWrapRRef = useRef(null);
+
+  const baseCanvasLRef = useRef(null);
+  const tapsCanvasLRef = useRef(null);
+  const cursorCanvasLRef = useRef(null);
+  const partitionWrapLRef = useRef(null);
 
   const staffTrackRRef = useRef(null);
   const staffTrackLRef = useRef(null);
 
-  const lastCursorXRef = useRef(0);
-  const lastClearedXRef = useRef(0);
+  const lastCursorFracRef = useRef(0);
 
   // Tap dots tracking (separate overlay canvas)
-  const tapEventsRef = useRef([]); // { loopNo, x, verdict, hand: 'L'|'R' }
+  const tapEventsRef = useRef([]); // { loopNo, p, verdict, hand: 'L'|'R' }
   const loopNoRef = useRef(0);
-  const clearedPrevUntilXRef = useRef(0);
+  const clearedPrevUntilFracRef = useRef(0);
+
+  // DOM timing bars (robust during playback)
+  const [tapDotsR, setTapDotsR] = useState([]); // {id, p, verdict}
+  const [tapDotsL, setTapDotsL] = useState([]); // {id, p, verdict}
+  const timelineCursorRRef = useRef(null);
+  const timelineCursorLRef = useRef(null);
 
   // ============================
   // Derived
@@ -512,6 +532,9 @@ export default function App() {
 
   const layoutR = useMemo(() => layoutForSequence(seqR), [seqR, layoutForSequence]);
   const layoutL = useMemo(() => layoutForSequence(seqL), [seqL, layoutForSequence]);
+
+  const onsetsBeatsR = useMemo(() => computeOnsetsBeats(seqR), [seqR]);
+  const onsetsBeatsL = useMemo(() => computeOnsetsBeats(seqL), [seqL]);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -648,11 +671,25 @@ export default function App() {
   // ============================
   // Canvas sizing
   // ============================
-  function resizeCanvases() {
-    const base = baseCanvasRef.current;
-    const taps = tapsCanvasRef.current;
-    const cursor = cursorCanvasRef.current;
-    const wrap = partitionWrapRef.current;
+  function getPartitionRefs(hand) {
+    if (hand === "L") {
+      return {
+        base: baseCanvasLRef.current,
+        taps: tapsCanvasLRef.current,
+        cursor: cursorCanvasLRef.current,
+        wrap: partitionWrapLRef.current,
+      };
+    }
+    return {
+      base: baseCanvasRRef.current,
+      taps: tapsCanvasRRef.current,
+      cursor: cursorCanvasRRef.current,
+      wrap: partitionWrapRRef.current,
+    };
+  }
+
+  function resizeCanvasesFor(hand) {
+    const { base, taps, cursor, wrap } = getPartitionRefs(hand);
     if (!base || !taps || !cursor || !wrap) return;
 
     const rect = wrap.getBoundingClientRect();
@@ -660,7 +697,6 @@ export default function App() {
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
 
-    // Avoid clearing/redrawing unless something actually changed.
     if (base.width === w && base.height === h && taps.width === w && taps.height === h && cursor.width === w && cursor.height === h) {
       return;
     }
@@ -670,19 +706,22 @@ export default function App() {
       c.height = h;
     }
 
-    redrawPartitionBase(true);
-    redrawTaps();
+    redrawPartitionBaseFor(hand, true);
+    redrawTapsFor(hand);
+  }
+
+  function resizeAllCanvases() {
+    resizeCanvasesFor("R");
+    resizeCanvasesFor("L");
   }
 
   useEffect(() => {
     // ResizeObserver makes this robust in responsive layouts
-    resizeCanvases();
+    resizeAllCanvases();
 
-    const wrap = partitionWrapRef.current;
-    if (!wrap) return;
-
-    const ro = new ResizeObserver(() => resizeCanvases());
-    ro.observe(wrap);
+    const ro = new ResizeObserver(() => resizeAllCanvases());
+    if (partitionWrapRRef.current) ro.observe(partitionWrapRRef.current);
+    if (partitionWrapLRef.current) ro.observe(partitionWrapLRef.current);
 
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -690,110 +729,76 @@ export default function App() {
 
   // Redraw expected ticks whenever sequence or tempo changes (when not playing)
   useEffect(() => {
-    if (!isPlaying) redrawPartitionBase();
+    if (!isPlaying) {
+      redrawPartitionBaseFor("R");
+      redrawPartitionBaseFor("L");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seqR, seqL, bps, beatsPerBar, isPlaying]);
 
   // ============================
   // Partition drawing
   // ============================
-  function redrawPartitionBase(resetClear = false) {
-    const base = baseCanvasRef.current;
+  function redrawPartitionBaseFor(hand, resetClear = false) {
+    const { base } = getPartitionRefs(hand);
     if (!base) return;
 
     const ctx = base.getContext("2d");
     const w = base.width;
     const h = base.height;
+    const dpr = window.devicePixelRatio || 1;
 
     ctx.clearRect(0, 0, w, h);
 
-    const yTop = Math.round(h * 0.36);
-    const yBot = Math.round(h * 0.74);
-    const dpr = window.devicePixelRatio || 1;
+    const y = Math.round(h * 0.5);
 
     // shared loop duration: full bars, long enough for the longer hand
     const durationSec = Math.max(0.001, durationBeats * secondsPerBeat);
     loopDurationSecRef.current = durationSec;
 
-    const onsetsR = computeOnsetsSec(seqR);
-    const onsetsL = computeOnsetsSec(seqL);
-    expectedOnsetsSecRRef.current = onsetsR;
-    expectedOnsetsSecLRef.current = onsetsL;
+    const onsets = hand === "L" ? computeOnsetsSec(seqL) : computeOnsetsSec(seqR);
+    if (hand === "L") expectedOnsetsSecLRef.current = onsets;
+    else expectedOnsetsSecRRef.current = onsets;
 
-    // bar lines (including final bar line)
-    ctx.strokeStyle = "rgba(255,255,255,0.14)";
-    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    // bar lines (more visible)
+    ctx.strokeStyle = "rgba(255,255,255,0.32)";
+    ctx.lineWidth = Math.max(2, Math.round(dpr * 1.25));
     for (let i = 0; i <= barsCount; i += 1) {
       const x = Math.round((i / barsCount) * w);
       ctx.beginPath();
-      ctx.moveTo(x, yTop - Math.round(h * 0.16));
-      ctx.lineTo(x, yBot + Math.round(h * 0.16));
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
       ctx.stroke();
     }
 
-    // baselines (upper/lower lanes)
-    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    // baseline
     ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
     ctx.beginPath();
-    ctx.moveTo(0, yTop);
-    ctx.lineTo(w, yTop);
-    ctx.moveTo(0, yBot);
-    ctx.lineTo(w, yBot);
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
     ctx.stroke();
 
-    // expected ticks for each hand
+    // expected ticks for this hand
     ctx.strokeStyle = getCssVar("--acc");
     ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
-
-    const tickHalf = Math.round(h * 0.12);
-    for (const t of onsetsR) {
+    const tickHalf = Math.max(4, Math.round(h * 0.32));
+    for (const t of onsets) {
       const x = Math.round((t / durationSec) * w);
       ctx.beginPath();
-      ctx.moveTo(x, yTop - tickHalf);
-      ctx.lineTo(x, yTop + tickHalf);
-      ctx.stroke();
-    }
-
-    for (const t of onsetsL) {
-      const x = Math.round((t / durationSec) * w);
-      ctx.beginPath();
-      ctx.moveTo(x, yBot - tickHalf);
-      ctx.lineTo(x, yBot + tickHalf);
+      ctx.moveTo(x, y - tickHalf);
+      ctx.lineTo(x, y + tickHalf);
       ctx.stroke();
     }
 
     if (resetClear) {
-      lastClearedXRef.current = 0;
-      lastCursorXRef.current = 0;
+      lastCursorFracRef.current = 0;
+      clearedPrevUntilFracRef.current = 0;
     }
   }
 
-  function drawCursor(x) {
-    const cursor = cursorCanvasRef.current;
-    if (!cursor) return;
-
-    const ctx = cursor.getContext("2d");
-    const w = cursor.width;
-    const h = cursor.height;
-    const dpr = window.devicePixelRatio || 1;
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
-    ctx.lineWidth = Math.max(2, Math.round(dpr * 1.6));
-
-    const half = ctx.lineWidth / 2;
-    const clampedX = Math.min(w - half, Math.max(half, x));
-
-    ctx.beginPath();
-    ctx.moveTo(clampedX, 0);
-    ctx.lineTo(clampedX, h);
-    ctx.stroke();
-  }
-
-  function drawTapDotOnCtx(ctx, canvasHeight, x, verdict, hand) {
-    const yTop = Math.round(canvasHeight * 0.36);
-    const yBot = Math.round(canvasHeight * 0.74);
-    const y = hand === "L" ? yBot : yTop;
+  function drawTapDotOnCtx(ctx, canvasHeight, x, verdict) {
+    const y = Math.round(canvasHeight * 0.5);
     const dpr = window.devicePixelRatio || 1;
 
     let color = getCssVar("--bad");
@@ -807,8 +812,8 @@ export default function App() {
     ctx.fill();
   }
 
-  function redrawTaps() {
-    const taps = tapsCanvasRef.current;
+  function redrawTapsFor(hand) {
+    const { taps } = getPartitionRefs(hand);
     if (!taps) return;
 
     const ctx = taps.getContext("2d");
@@ -819,14 +824,17 @@ export default function App() {
 
     const currentLoop = loopNoRef.current;
     const prevLoop = currentLoop - 1;
-    const clearedPrevUntilX = clearedPrevUntilXRef.current;
+    const clearedPrevUntilP = clearedPrevUntilFracRef.current;
 
     // keep only current + previous loop
     tapEventsRef.current = tapEventsRef.current.filter((e) => e.loopNo >= prevLoop);
 
     for (const e of tapEventsRef.current) {
-      if (e.loopNo === prevLoop && e.x <= clearedPrevUntilX) continue;
-      drawTapDotOnCtx(ctx, h, e.x, e.verdict, e.hand);
+      if (e.hand !== hand) continue;
+      if (e.loopNo === prevLoop && e.p <= clearedPrevUntilP) continue;
+
+      const x = Math.min(w - 1, Math.max(0, Math.floor(e.p * w)));
+      drawTapDotOnCtx(ctx, h, x, e.verdict);
     }
   }
 
@@ -916,7 +924,6 @@ export default function App() {
     loopDurationSecRef.current = Math.max(0.001, durationBeats * secondsPerBeatRef.current);
     expectedOnsetsSecRRef.current = computeOnsetsSec(seqR);
     expectedOnsetsSecLRef.current = computeOnsetsSec(seqL);
-    redrawPartitionBase(true);
 
     const ctx = audioCtxRef.current;
     const now = ctx.currentTime;
@@ -936,17 +943,15 @@ export default function App() {
     queuedNotesRRef.current.length = 0;
     queuedNotesLRef.current.length = 0;
 
-    lastClearedXRef.current = 0;
-    lastCursorXRef.current = 0;
+    lastCursorFracRef.current = 0;
     loopNoRef.current = 0;
-    clearedPrevUntilXRef.current = 0;
+    clearedPrevUntilFracRef.current = 0;
     tapEventsRef.current = [];
 
-    const taps = tapsCanvasRef.current;
-    if (taps) {
-      const tctx = taps.getContext("2d");
-      tctx.clearRect(0, 0, taps.width, taps.height);
-    }
+    setTapDotsR([]);
+    setTapDotsL([]);
+    if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = "0%";
+    if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = "0%";
 
     setTapOutL("—");
     setTapOutR("—");
@@ -962,6 +967,15 @@ export default function App() {
 
     schedulerTimerRef.current = window.setInterval(schedulerTick, SCHED_LOOKAHEAD_MS);
   }
+
+  useEffect(() => {
+    if (!isPlaying) {
+      setTapDotsR([]);
+      setTapDotsL([]);
+      if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = "0%";
+      if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = "0%";
+    }
+  }, [isPlaying]);
 
   function stop() {
     if (!isPlaying) return;
@@ -981,19 +995,10 @@ export default function App() {
     setPlayingUidL(null);
     setPlayingUidR(null);
 
-    // clear cursor canvas
-    const cursor = cursorCanvasRef.current;
-    if (cursor) {
-      const ctx = cursor.getContext("2d");
-      ctx.clearRect(0, 0, cursor.width, cursor.height);
-    }
-
-    // clear taps canvas
-    const taps = tapsCanvasRef.current;
-    if (taps) {
-      const ctx = taps.getContext("2d");
-      ctx.clearRect(0, 0, taps.width, taps.height);
-    }
+    setTapDotsR([]);
+    setTapDotsL([]);
+    if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = "0%";
+    if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = "0%";
   }
 
   // ============================
@@ -1069,18 +1074,16 @@ export default function App() {
       [bucket]: (prev[bucket] || 0) + 1,
     }));
 
-    // save + draw dot at tap position inside current loop
-    const taps = tapsCanvasRef.current;
-    if (!taps) return;
-
-    const w = taps.width;
     const loopDur = loopDurationSecRef.current;
     const loopStart = loopStartTimeRef.current;
 
     const rel = mod(tapTime - loopStart, loopDur);
-    const x = Math.min(w - 1, Math.max(0, Math.floor((rel / loopDur) * w)));
-    tapEventsRef.current.push({ loopNo: loopNoRef.current, x, verdict: res.verdict, hand });
-    redrawTaps();
+    const p = loopDur > 0 ? Math.min(0.999999, Math.max(0, rel / loopDur)) : 0;
+    tapEventsRef.current.push({ loopNo: loopNoRef.current, p, verdict: res.verdict, hand });
+
+    const dot = { id: uid(), p, verdict: res.verdict };
+    if (hand === "L") setTapDotsL((prev) => [...prev, dot]);
+    else setTapDotsR((prev) => [...prev, dot]);
   }
 
   // ============================
@@ -1119,10 +1122,8 @@ export default function App() {
         }
         if (currentUidL) setPlayingUidL(currentUidL);
 
-        // cursor
-        const base = baseCanvasRef.current;
-        if (base) {
-          const w = base.width;
+        // cursor (DOM)
+        {
           const loopStart = loopStartTimeRef.current;
           const loopDur = loopDurationSecRef.current;
 
@@ -1132,23 +1133,27 @@ export default function App() {
           if (phase < 0) phase = 0;
 
           const frac = mod(phase, 1);
-          const cursorX = Math.min(w - 1, Math.max(0, Math.floor(frac * w)));
 
-          if (cursorX < lastCursorXRef.current) {
-            // wrapped: next loop; clear only previous-loop dots gradually
+          if (frac + 1e-6 < lastCursorFracRef.current) {
+            // wrapped: next loop
             loopNoRef.current += 1;
-            clearedPrevUntilXRef.current = 0;
+            clearedPrevUntilFracRef.current = 0;
 
             // Advance the loop start to keep it near "now" (also keeps tap scoring stable).
             const loopsPassed = Math.max(1, Math.floor(elapsed / loopDur));
             loopStartTimeRef.current = loopStart + loopsPassed * loopDur;
+
+            setTapDotsR([]);
+            setTapDotsL([]);
           }
 
-          clearedPrevUntilXRef.current = cursorX;
-          redrawTaps();
-          drawCursor(cursorX);
+          clearedPrevUntilFracRef.current = frac;
 
-          lastCursorXRef.current = cursorX;
+          const pct = `${Math.min(100, Math.max(0, frac * 100))}%`;
+          if (timelineCursorRRef.current) timelineCursorRRef.current.style.left = pct;
+          if (timelineCursorLRef.current) timelineCursorLRef.current.style.left = pct;
+
+          lastCursorFracRef.current = frac;
         }
       }
 
@@ -1157,7 +1162,6 @@ export default function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlaying, metronome, loop, secondsPerBeat, vol, noteVolR, noteVolL, toneHzR, toneHzL]);
 
   // ============================
@@ -1328,7 +1332,8 @@ export default function App() {
   function clearSequence() {
     setSeqR([]);
     setSeqL([]);
-    redrawPartitionBase();
+    redrawPartitionBaseFor("R", true);
+    redrawPartitionBaseFor("L", true);
   }
 
   // ============================
@@ -1478,67 +1483,102 @@ export default function App() {
                 {Math.max(1, Math.floor(beatsPerBar || 4))}/4
               </div>
 
-              <div
-                className={`noteStripTrack ${dropOverR ? "over" : ""} ${
-                  dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""
-                }`}
-                ref={staffTrackRRef}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDropOverR(true);
-                }}
-                onDragLeave={() => setDropOverR(false)}
-                onDrop={(e) => onStaffDrop("R", e)}
-                aria-label="Right hand staff: drop and drag"
-                role="application"
-              >
-                {dragState?.hand === "R" && dragState?.willDelete ? (
-                  <div className="noteStripDeleteHint" aria-hidden="true">
-                    Release to delete
+              <div className="staffTrackStack" aria-label="Right hand editor and timing bar">
+                <div
+                  className={`noteStripTrack ${dropOverR ? "over" : ""} ${
+                    dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""
+                  }`}
+                  ref={staffTrackRRef}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDropOverR(true);
+                  }}
+                  onDragLeave={() => setDropOverR(false)}
+                  onDrop={(e) => onStaffDrop("R", e)}
+                  aria-label="Right hand staff: drop and drag"
+                  role="application"
+                >
+                  {dragState?.hand === "R" && dragState?.willDelete ? (
+                    <div className="noteStripDeleteHint" aria-hidden="true">
+                      Release to delete
+                    </div>
+                  ) : null}
+
+                  {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                    <div
+                      key={`bar-r-${i}`}
+                      className="noteStripBar"
+                      style={{ left: `${(i / barsCount) * 100}%` }}
+                      aria-hidden="true"
+                    />
+                  ))}
+
+                  {layoutR.items.map((it) => (
+                    <div
+                      key={it.uid}
+                      className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
+                        dragState?.uid === it.uid ? "dragging" : ""
+                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                      style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                      title={`${it.name} · ${it.beats} beats`}
+                      draggable
+                      onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
+                      onDragEnd={() => {
+                        if (isPlaying) return;
+
+                        const didDrop = didDropOnStaffRef.current;
+                        const pos = lastDragPosRef.current;
+                        const willDelete = !didDrop && shouldDeleteFromDragEnd("R", pos?.x, pos?.y);
+
+                        dragStateRef.current = null;
+                        setDragState(null);
+                        didDropOnStaffRef.current = false;
+                        lastDragPosRef.current = { x: null, y: null };
+
+                        if (willDelete) removeSeqItem("R", it.uid);
+                      }}
+                    >
+                      <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
+                        {it.glyph}
+                      </span>
+                    </div>
+                  ))}
+
+                  {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                </div>
+
+                <div className="handPartitionWrap" aria-label="Right hand timing bar">
+                  <div className="handTimeline" ref={partitionWrapRRef}>
+                    {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                      <div
+                        key={`pt-bar-r-${i}`}
+                        className="timelineBar"
+                        style={{ left: `${(i / barsCount) * 100}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    {onsetsBeatsR.map((b, i) => (
+                      <div
+                        key={`pt-onset-r-${i}`}
+                        className="timelineTick"
+                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    {tapDotsR.map((d) => (
+                      <div
+                        key={d.id}
+                        className={`timelineDot ${d.verdict}`}
+                        style={{ left: `${d.p * 100}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    <div ref={timelineCursorRRef} className="timelineCursor" aria-hidden="true" />
                   </div>
-                ) : null}
-
-                {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                  <div
-                    key={`bar-r-${i}`}
-                    className="noteStripBar"
-                    style={{ left: `${(i / barsCount) * 100}%` }}
-                    aria-hidden="true"
-                  />
-                ))}
-
-                {layoutR.items.map((it) => (
-                  <div
-                    key={it.uid}
-                    className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
-                      dragState?.uid === it.uid ? "dragging" : ""
-                    } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
-                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
-                    title={`${it.name} · ${it.beats} beats`}
-                    draggable
-                    onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
-                    onDragEnd={() => {
-                      if (isPlaying) return;
-
-                      const didDrop = didDropOnStaffRef.current;
-                      const pos = lastDragPosRef.current;
-                      const willDelete = !didDrop && shouldDeleteFromDragEnd("R", pos?.x, pos?.y);
-
-                      dragStateRef.current = null;
-                      setDragState(null);
-                      didDropOnStaffRef.current = false;
-                      lastDragPosRef.current = { x: null, y: null };
-
-                      if (willDelete) removeSeqItem("R", it.uid);
-                    }}
-                  >
-                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
-                      {it.glyph}
-                    </span>
-                  </div>
-                ))}
-
-                {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                </div>
               </div>
 
               <div className="handScore" aria-label="Right hand score">
@@ -1615,67 +1655,102 @@ export default function App() {
                 {Math.max(1, Math.floor(beatsPerBar || 4))}/4
               </div>
 
-              <div
-                className={`noteStripTrack ${dropOverL ? "over" : ""} ${
-                  dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""
-                }`}
-                ref={staffTrackLRef}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDropOverL(true);
-                }}
-                onDragLeave={() => setDropOverL(false)}
-                onDrop={(e) => onStaffDrop("L", e)}
-                aria-label="Left hand staff: drop and drag"
-                role="application"
-              >
-                {dragState?.hand === "L" && dragState?.willDelete ? (
-                  <div className="noteStripDeleteHint" aria-hidden="true">
-                    Release to delete
+              <div className="staffTrackStack" aria-label="Left hand editor and timing bar">
+                <div
+                  className={`noteStripTrack ${dropOverL ? "over" : ""} ${
+                    dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""
+                  }`}
+                  ref={staffTrackLRef}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDropOverL(true);
+                  }}
+                  onDragLeave={() => setDropOverL(false)}
+                  onDrop={(e) => onStaffDrop("L", e)}
+                  aria-label="Left hand staff: drop and drag"
+                  role="application"
+                >
+                  {dragState?.hand === "L" && dragState?.willDelete ? (
+                    <div className="noteStripDeleteHint" aria-hidden="true">
+                      Release to delete
+                    </div>
+                  ) : null}
+
+                  {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                    <div
+                      key={`bar-l-${i}`}
+                      className="noteStripBar"
+                      style={{ left: `${(i / barsCount) * 100}%` }}
+                      aria-hidden="true"
+                    />
+                  ))}
+
+                  {layoutL.items.map((it) => (
+                    <div
+                      key={it.uid}
+                      className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
+                        dragState?.uid === it.uid ? "dragging" : ""
+                      } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
+                      style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
+                      title={`${it.name} · ${it.beats} beats`}
+                      draggable
+                      onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
+                      onDragEnd={() => {
+                        if (isPlaying) return;
+
+                        const didDrop = didDropOnStaffRef.current;
+                        const pos = lastDragPosRef.current;
+                        const willDelete = !didDrop && shouldDeleteFromDragEnd("L", pos?.x, pos?.y);
+
+                        dragStateRef.current = null;
+                        setDragState(null);
+                        didDropOnStaffRef.current = false;
+                        lastDragPosRef.current = { x: null, y: null };
+
+                        if (willDelete) removeSeqItem("L", it.uid);
+                      }}
+                    >
+                      <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
+                        {it.glyph}
+                      </span>
+                    </div>
+                  ))}
+
+                  {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                </div>
+
+                <div className="handPartitionWrap" aria-label="Left hand timing bar">
+                  <div className="handTimeline" ref={partitionWrapLRef}>
+                    {Array.from({ length: barsCount + 1 }).map((_, i) => (
+                      <div
+                        key={`pt-bar-l-${i}`}
+                        className="timelineBar"
+                        style={{ left: `${(i / barsCount) * 100}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    {onsetsBeatsL.map((b, i) => (
+                      <div
+                        key={`pt-onset-l-${i}`}
+                        className="timelineTick"
+                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    {tapDotsL.map((d) => (
+                      <div
+                        key={d.id}
+                        className={`timelineDot ${d.verdict}`}
+                        style={{ left: `${d.p * 100}%` }}
+                        aria-hidden="true"
+                      />
+                    ))}
+
+                    <div ref={timelineCursorLRef} className="timelineCursor" aria-hidden="true" />
                   </div>
-                ) : null}
-
-                {Array.from({ length: barsCount + 1 }).map((_, i) => (
-                  <div
-                    key={`bar-l-${i}`}
-                    className="noteStripBar"
-                    style={{ left: `${(i / barsCount) * 100}%` }}
-                    aria-hidden="true"
-                  />
-                ))}
-
-                {layoutL.items.map((it) => (
-                  <div
-                    key={it.uid}
-                    className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
-                      dragState?.uid === it.uid ? "dragging" : ""
-                    } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""}`}
-                    style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
-                    title={`${it.name} · ${it.beats} beats`}
-                    draggable
-                    onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
-                    onDragEnd={() => {
-                      if (isPlaying) return;
-
-                      const didDrop = didDropOnStaffRef.current;
-                      const pos = lastDragPosRef.current;
-                      const willDelete = !didDrop && shouldDeleteFromDragEnd("L", pos?.x, pos?.y);
-
-                      dragStateRef.current = null;
-                      setDragState(null);
-                      didDropOnStaffRef.current = false;
-                      lastDragPosRef.current = { x: null, y: null };
-
-                      if (willDelete) removeSeqItem("L", it.uid);
-                    }}
-                  >
-                    <span className="noteStripGlyph" aria-label={`${it.name}, ${it.beats} beats`}>
-                      {it.glyph}
-                    </span>
-                  </div>
-                ))}
-
-                {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                </div>
               </div>
 
               <div className="handScore" aria-label="Left hand score">
@@ -1742,36 +1817,24 @@ export default function App() {
           </div>
         </div>
 
+        <div className="partitionLegend compact">
+          <span className="dot">
+            <span className="sw acc" /> Barre attese (blu) · pallini = i tuoi tap
+          </span>
+          <span className="dot">
+            <span className="sw ok" /> Perfect
+          </span>
+          <span className="dot">
+            <span className="sw warn" /> Good
+          </span>
+          <span className="dot">
+            <span className="sw bad" /> Early/Late
+          </span>
+        </div>
+
         <div className="hint">
           Shortcuts: <span className="kbd">Space</span> = Start/Stop · <span className="kbd">T</span> = Tap LH ·{" "}
           <span className="kbd">N</span> = Tap RH
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="hint">
-          <b>Partition view</b>
-        </div>
-
-        <div className="partitionWrap" ref={partitionWrapRef}>
-          <canvas ref={baseCanvasRef} className="partitionCanvas" />
-          <canvas ref={tapsCanvasRef} className="partitionCanvas taps" />
-          <canvas ref={cursorCanvasRef} className="partitionCanvas cursor" />
-        </div>
-
-        <div className="partitionLegend">
-          <span className="dot">
-            <span className="sw acc" /> Expected onsets (blue) — top: RH, bottom: LH
-          </span>
-          <span className="dot">
-            <span className="sw ok" /> Perfect (green)
-          </span>
-          <span className="dot">
-            <span className="sw warn" /> Good (yellow)
-          </span>
-          <span className="dot">
-            <span className="sw bad" /> Early/Late (red)
-          </span>
         </div>
       </div>
 
