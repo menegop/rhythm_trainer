@@ -1,16 +1,77 @@
-# React + Vite
+# Rhythm Trainer
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A React + Vite rhythm trainer with a two-hand rhythm editor, Web Audio metronome,
+looping playback, keyboard tap feedback, and JSON import/export.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Use Node.js 22.12 or newer (or Node.js 20.19 or newer in the 20.x series).
 
-## React Compiler
+```sh
+npm ci
+npm run dev
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Open the local URL printed by Vite. Space starts/stops playback when focus is
+outside an input or button; T taps the left hand and N taps the right hand.
+Drag symbols from the palette to add them to a staff. Drag an existing symbol
+within its staff to reorder it. Drop it elsewhere on the page to delete it;
+cancelling a drag or dropping on the opposite staff does not delete it.
 
-## Expanding the ESLint configuration
+```sh
+npm test       # Node's built-in test runner; no npm dependencies required
+npm run lint   # requires npm ci
+npm run build  # requires npm ci
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Version 0.0.1 / v2 review
+
+- Replaced the shared mutable loop origin with a fixed, audio-clock-driven timeline.
+- Both hands repeat together at full-bar boundaries, including silent tails.
+- Non-looping playback stops at the actual end of the complete partition, not the last note onset of either hand.
+- Count-in is a separate one-shot timeline. Scoring excludes the count-in and nonexistent repeat cycles. Beat numbering restarts with each new partition cycle.
+- Stop cancels queued/active audio. Zero volume is valid, and master volume applies to metronome, notes and tap sounds.
+- The playhead and highlights use the audio clock independently of the scheduler. Hidden-tab delays skip stale audio instead of replaying it in a burst.
+- Added strict JSON validation (existing v1 files and supported legacy aliases remain compatible). Invalid imports leave the current partition untouched. Time signatures are limited to the UI's supported 2/4–7/4, imports to 2 MB, and each hand to 4096 symbols.
+- Browser storage access is guarded. If existing data is unreadable or contains invalid records, recoverable entries remain available in memory and the original stored value is not overwritten.
+- Drag/reorder positioning, cancelled drags, cross-hand drops, playback editing guards, keyboard repeats and shortcuts in editable fields are handled safely.
+- The mixed 4/4 preset now contains four actual beats. Displayed duration reflects shared full bars rather than the sum of both hands. Live feedback is no longer clipped in narrow control panels.
+- Removed unused canvas-based timing code; the existing DOM staff remains the display implementation.
+
+The scoring model is intentionally unchanged in scope: percentages measure recorded taps against the nearest expected onset, not missed notes or one-to-one note completion. The original interface style and dependency versions have been retained.
+
+## Validation performed
+
+- 19 automated Node.js tests: JSON validation, legacy compatibility, corrupted storage, note/rest onsets, equal/unequal hand durations, single-pass and repeat scheduling, count-in, delayed scheduler recovery, timing thresholds, reorder, zero volume and cancellation.
+- JSX syntax/transpilation checked with the locally installed TypeScript compiler.
+- Chromium smoke tests with a locally available React 19.1.1 runtime and transpiled JSX: repeated two-hand playback, full-duration single pass, count-in, zero volume, locked controls, invalid import, save/delete, drag reorder/deletion/cancellation, recovery of corrupt storage, responsive readouts at 320/390/1024/1280 px; no uncaught browser errors. Storage was mocked and drag events were synthesized for these isolated browser tests.
+- The exact dependency installation, Vite production build and ESLint run could not be completed because the review environment could not resolve the npm registry (EAI_AGAIN). Run `npm ci`, `npm run lint` and `npm run build` in the normal development environment. The browser test runtime is not included in the project archive and does not replace the declared React 19.2 dependencies.
+
+## Version 0.0.3 / v3
+
+### Symbols and timing
+
+- The palette is divided into Notes, Dotted, Rests and Triplets. The complete eighth-note triplet is one draggable block: three distinct strikes in one quarter-note beat. Individual triplet notes and rests can also be combined, and quarter-note (two beats per group) and sixteenth-note (half a beat per group) triplets are available.
+- Standard notes and rests from whole to sixty-fourth, single- and double-dotted notes, dotted rests, and the previous half-plus-eighth tied note are supported. Tuplet labels are exact fractions. This is a rhythm editor, not full music engraving; arbitrary ties, arbitrary tuplets and non-quarter-note meters are not implemented.
+- Integer ticks (192 per quarter-note beat) eliminate accumulated fractional errors. Triplet groups emit three independent audible/scored strikes. Short sounds adapt to symbol duration so rapid subdivisions remain distinct.
+- Existing version-1 JSON files and saved rhythms retain their original IDs. New symbol IDs are accepted; a v2 installation cannot interpret these new IDs. Storage is browser-origin-specific, so export JSON before moving a library from localhost to GitHub Pages.
+
+### Editor and long partitions
+
+- Vector notation is independent of music fonts. Both tracks share a scale based on their shortest symbol; the minimum cell width is at least 30 px (larger for groups and dotted symbols). Longer scores scroll horizontally rather than shrinking note symbols.
+- Drag insertion has a separate cyan marker snapped to the actual insertion boundary. The marker stays visible at the viewport edge if the boundary is offscreen. Near either edge, drag auto-scroll keeps the two hands aligned. Edits preserve the visible position; loading or clearing a score resets it.
+- Bar lines use a repeating CSS background rather than thousands of individual elements. Onset scoring uses binary search. A grouped triplet renders its three strikes at equal thirds of its staff cell.
+
+### GitHub Pages deployment
+
+1. Commit and push the source files, including `.github/workflows/deploy.yml`, to the repository.
+2. In GitHub, open **Settings > Pages > Build and deployment > Source** and select **GitHub Actions**. Enable Pages for the repository if needed.
+3. Push to the default branch (or run the workflow manually on it). The workflow installs locked dependencies with `npm ci`, runs `npm test` and `npm run lint`, creates the production site with `npm run build`, and publishes only `dist/`. Pull requests are validated but never published. The workflow reports the deployed URL in the `github-pages` environment.
+
+Vite uses a relative base (`./`) so the app works under a GitHub project subpath or a custom domain without editing a repository name into the configuration. There is no backend, secret, CDN font or runtime asset server. The GitHub Actions references are pinned to commit SHAs; Node 22 and npm caching are configured. `node_modules` and `dist` should not be committed.
+
+### v3 validation
+
+- 26/26 automated Node tests passed, including long exact ternary partitions, three-strike scheduling, fractional rests, all new JSON IDs, short-note spacing and 64th-note scheduling at maximum tempo.
+- JSX transpilation succeeded. Offline Chromium tests using local React 19.1.1 exercised the triplet preset, actual playback clock, keyboard taps, import of a long score, note cell/glyph sizes, synchronized scroll, native drag/drop with edge scrolling, marker cleanup and mobile-width layout.
+- The exact npm dependency installation is still blocked by npm registry DNS resolution (`EAI_AGAIN`) in the review environment; the declared React 19.2/Vite production build and ESLint could not be verified here. GitHub Actions must complete successfully before publication. No deployment to an actual repository has been performed.

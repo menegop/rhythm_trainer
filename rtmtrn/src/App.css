@@ -64,7 +64,7 @@ h1 {
 
 .ctrlline {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 12px;
   align-items: center;
 }
@@ -130,6 +130,11 @@ button:disabled {
   font-size: 12px;
 }
 
+/* The three live readouts need the full control width, not half a column. */
+.controls > .ctrlline:first-child {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .meter {
   display: flex;
   align-items: center;
@@ -141,6 +146,7 @@ button:disabled {
 .led {
   width: 16px;
   height: 16px;
+  flex: 0 0 16px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.1);
   box-shadow: 0 0 0 0 rgba(93, 214, 255, 0);
@@ -155,24 +161,33 @@ button:disabled {
 .readout {
   font-size: 12px;
   color: var(--muted);
-  display: flex;
-  gap: 10px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-gutter: stable;
+  display: grid;
+  grid-template-columns: minmax(68px, 0.65fr) repeat(2, minmax(0, 1fr));
+  gap: 6px;
   min-height: 34px;
   flex: 1;
   min-width: 0;
 }
 
-/* Prevent layout jitter when the tap text changes length */
+/* Wrap long tap results instead of clipping the right-hand readout. */
 .readout .pill {
-  flex: 0 0 170px;
-  display: inline-flex;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
   justify-content: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .readout {
+    grid-template-columns: 1fr 1fr;
+  }
+  .readout .pill:first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .pill {
@@ -342,7 +357,7 @@ button:disabled {
 .partitionCanvas {
   display: block;
   width: 100%;
-  heighnntntnnnt: 100%;
+  height: 100%;
 }
 
 .staffTrackStack {
@@ -442,6 +457,48 @@ button:disabled {
   background: rgba(255, 255, 255, 0.02);
   border: 1px dashed rgba(255, 255, 255, 0.14);
   overflow: hidden;
+}
+
+.noteStripTrackScroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Single visible scrollbar: keep RH scrollbar hidden, show+style LH scrollbar. */
+.staffScrollHidden {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  /* Reserve the same vertical space as the visible scrollbar so both tracks have identical clientWidth */
+  padding-bottom: 12px;
+}
+
+.staffScrollHidden::-webkit-scrollbar {
+  height: 0px;
+}
+
+.staffScrollMain {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(93, 214, 255, 0.65) rgba(255, 255, 255, 0.08);
+}
+
+.staffScrollMain::-webkit-scrollbar {
+  height: 12px;
+}
+
+.staffScrollMain::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+}
+
+.staffScrollMain::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, rgba(93, 214, 255, 0.55), rgba(46, 229, 157, 0.45));
+  border-radius: 999px;
+  border: 2px solid rgba(18, 25, 38, 0.85);
+}
+
+.staffScrollMain:hover::-webkit-scrollbar-thumb {
+  background: linear-gradient(90deg, rgba(93, 214, 255, 0.75), rgba(46, 229, 157, 0.6));
 }
 
 .noteStripOverlayBack,
@@ -563,9 +620,32 @@ button:disabled {
   display: grid;
   /* Keep the editable track + timing bar perfectly stable in width.
      When score values update (e.g. 0% -> 83%), auto-sized columns can jitter. */
-  grid-template-columns: auto auto 1fr 150px 110px;
+  grid-template-columns: auto auto 1fr;
   gap: 10px;
   align-items: center;
+}
+
+
+.handStatsPanel {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .handStatsPanel {
+    grid-template-columns: 1fr;
+  }
+}
+
+.handStatsPanel .handScore {
+  width: auto;
+  max-width: none;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .staffClef {
@@ -601,11 +681,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.staffControls {
-  position: relative;
-  width: 110px;
-  max-width: 110px;
-}
 
 .staffPopup {
   position: absolute;
@@ -795,3 +870,142 @@ button:disabled {
 .sw.ok { background: var(--ok); }
 .sw.warn { background: var(--warn); }
 .sw.bad { background: var(--bad); }
+
+/* v3: notation is vector-based, so short values never depend on a music font
+   or on the total length of a partition. */
+.wrap, .wrap > *, .row > *, .card, .noteStrip, .staffTab, .staffTrackStack {
+  min-width: 0;
+}
+.staffLine { grid-template-columns: auto auto minmax(0, 1fr); min-width: 0; }
+.noteStripTrackScroll { min-width: 0; }
+.noteStripTrack {
+  border: 0;
+  outline: 1px dashed rgba(255, 255, 255, 0.14);
+  outline-offset: -1px;
+  /* One background replaces thousands of individual bar-line DOM nodes. */
+  background-image: linear-gradient(to right, rgba(255,255,255,0.65) 0 2px, transparent 2px);
+  background-size: var(--bar-width, 100%) 100%;
+  background-repeat: repeat-x;
+  background-position: 0 0;
+}
+.noteStripTrack.over {
+  outline-color: rgba(93, 214, 255, 0.7);
+  background-color: rgba(93, 214, 255, 0.06);
+  background-image: linear-gradient(to right, rgba(255,255,255,0.65) 0 2px, transparent 2px);
+}
+.noteStripTrack.trashArmed { outline-color: var(--bad); }
+.noteStripItem {
+  min-width: 0;
+  padding: 0 2px;
+  border-radius: 6px;
+  user-select: none;
+  cursor: grab;
+  /* Keep the native drag image paintable even during horizontal scrolling. */
+  contain: layout paint;
+}
+.noteStripItem[draggable="false"] { cursor: default; }
+.noteStripItem.dragging { cursor: grabbing; }
+.noteStripGlyph {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.musicGlyph {
+  display: block;
+  flex-shrink: 1;
+  max-width: 100%;
+  max-height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.noteGlyph { display: flex; justify-content: center; align-items: center; height: 46px; width: 100%; }
+.noteGlyph .musicGlyph { height: 46px; width: auto; }
+.noteTile { padding: 8px 4px; min-width: 0; }
+.noteTile[draggable="false"] { cursor: default; }
+.paletteTabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.paletteTabs button { padding: 5px 9px; font-size: 12px; }
+.paletteTabs button.selected { border-color: var(--acc); color: var(--acc); background: rgba(93, 214, 255, 0.10); }
+.paletteGrid { grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
+.noteStripOverlayFront { z-index: 8; }
+.timelineCursor {
+  left: clamp(1px, var(--playhead-position, 0%), calc(100% - 1px));
+  z-index: 2;
+  background: rgba(255,255,255,0.95);
+  box-shadow: 0 0 3px rgba(255,255,255,0.35);
+}
+.insertionCursor {
+  position: absolute;
+  left: clamp(2px, var(--insertion-position, 0%), calc(100% - 2px));
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+  transform: translateX(-50%);
+  border-radius: 3px;
+  background: var(--acc);
+  box-shadow: 0 0 6px rgba(93,214,255,0.7);
+  z-index: 3;
+  pointer-events: none;
+}
+.insertionCursor[hidden] { display: none; }
+.insertionCursor::before, .insertionCursor::after {
+  content: "";
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--acc);
+}
+.insertionCursor::before { top: 0; }
+.insertionCursor::after { bottom: 0; }
+.noteStripGlyph.grouped { width: 100%; flex: 1 1 100%; }
+.staffTriplet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  width: 100%;
+  height: 54px;
+  position: relative;
+}
+.tripletBracket {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  right: max(0px, calc(33.333% - 13px));
+  height: 5px;
+  border: 1px solid currentColor;
+  border-bottom: 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+}
+.tripletBracket span {
+  position: relative;
+  top: -6px;
+  padding: 0 3px;
+  background: #232c3a;
+}
+.insertionCursor[data-edge="left"]::before,
+.insertionCursor[data-edge="right"]::before {
+  top: 50%;
+  height: 0;
+  width: 0;
+  left: -7px;
+  right: auto;
+  background: transparent;
+  border-radius: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-right: 7px solid var(--acc);
+}
+.insertionCursor[data-edge="right"]::before {
+  left: auto;
+  right: -7px;
+  border-right: 0;
+  border-left: 7px solid var(--acc);
+}
