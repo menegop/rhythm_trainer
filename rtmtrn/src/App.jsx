@@ -7,6 +7,8 @@ import {
 } from "./rhythm.js";
 import { playTone, cancelTones } from "./audio.js";
 import NoteGlyph from "./NoteGlyph.jsx";
+import MidiPanel from "./MidiPanel.jsx";
+import { eventAudioTime } from "./midi.js";
 import "./App.css";
 
 // ============================
@@ -271,8 +273,13 @@ export default function App() {
   const [dropOverR, setDropOverR] = useState(false);
   const [dropOverL, setDropOverL] = useState(false);
 
-  const [dragState, setDragState] = useState(null); // { hand: 'R'|'L', uid: string, willDelete: boolean }
-  const dragStateRef = useRef(null);
+  const [dragState, setDragState] = useState(null);
+  const [selectedSymbol, setSelectedSymbol] = useState(null);
+  const [selectedItem, setSelectedItem] = useState(null);
+  const [panMode, setPanMode] = useState(false);
+  const gestureRef = useRef(null);
+  const dragGhostRef = useRef(null);
+  const trashRef = useRef(null);
 
   const importJsonInputRef = useRef(null);
   const [jsonIoMsg, setJsonIoMsg] = useState("");
@@ -293,8 +300,6 @@ export default function App() {
   const pendingScrollAnchorRef = useRef(null);
   const insertionCursorRRef = useRef(null);
   const insertionCursorLRef = useRef(null);
-  const dragPayloadRef = useRef(null);
-  const dragPointerRef = useRef(null);
   const dragFrameRef = useRef(0);
   const tapCycleRef = useRef(0);
   const [tapDotsR, setTapDotsR] = useState([]);
@@ -414,11 +419,29 @@ export default function App() {
   }, []);
 
   const syncTapCycle = useCallback((cycle) => {
+    if (cycle < tapCycleRef.current) return false;
     if (cycle !== tapCycleRef.current) {
       tapCycleRef.current = cycle;
       setTapDotsR([]);
       setTapDotsL([]);
     }
+    return true;
+  }, []);
+
+  const endDrag = useCallback(() => {
+    const gesture = gestureRef.current;
+    gestureRef.current = null;
+    cancelAnimationFrame(dragFrameRef.current);
+    dragFrameRef.current = 0;
+    if (gesture?.source.hasPointerCapture?.(gesture.pointerId)) {
+      gesture.source.releasePointerCapture(gesture.pointerId);
+    }
+    if (insertionCursorRRef.current) insertionCursorRRef.current.hidden = true;
+    if (insertionCursorLRef.current) insertionCursorLRef.current.hidden = true;
+    if (dragGhostRef.current) dragGhostRef.current.hidden = true;
+    setDragState(null);
+    setDropOverL(false);
+    setDropOverR(false);
   }, []);
 
   // Stop must use the live ref, not the state captured by the scheduler's closure.
@@ -464,16 +487,9 @@ export default function App() {
     isPlayingRef.current = true;
     setIsPlaying(true);
     setPlaybackError("");
-    dragStateRef.current = null;
-    dragPayloadRef.current = null;
-    dragPointerRef.current = null;
-    cancelAnimationFrame(dragFrameRef.current);
-    dragFrameRef.current = 0;
-    if (insertionCursorRRef.current) insertionCursorRRef.current.hidden = true;
-    if (insertionCursorLRef.current) insertionCursorLRef.current.hidden = true;
-    setDragState(null);
-    setDropOverL(false);
-    setDropOverR(false);
+    endDrag();
+    setSelectedSymbol(null);
+    setSelectedItem(null);
     try {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       if (!AudioContext) throw new Error("Web Audio is not supported by this browser.");
@@ -515,7 +531,7 @@ export default function App() {
         if (sessionRef.current !== session) return;
         try {
           const now = ctx.currentTime;
-          if (!loop && now >= origin + timeline.duration) {
+          if (!loop && eventAudioTime(ctx, undefined, performance.now()) >= origin + timeline.duration) {
             stop();
             return;
           }
@@ -550,16 +566,16 @@ export default function App() {
       stop();
       setPlaybackError(`Playback failed: ${error.message || error}`);
     }
-  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, resetFeedback, stop]);
+  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, resetFeedback, stop, endDrag]);
 
-  const handleTap = useCallback((hand) => {
+  const handleTap = useCallback((hand, timestamp, correctionMs = 0) => {
     const session = sessionRef.current;
     const ctx = audioCtxRef.current;
     if (!session || !ctx || !isPlayingRef.current) return;
-    const tapTime = ctx.currentTime;
+    const tapTime = eventAudioTime(ctx, timestamp, performance.now(), correctionMs);
     try {
       playTone(ctx, activeTonesRef.current, {
-        time: tapTime, frequency: 660, level: 0.16 * session.vol,
+        time: ctx.currentTime, frequency: hand === "L" ? 330 : 660, level: 0.16 * session.vol,
         type: "triangle", attack: 0.003, release: 0.06, length: 0.07,
       });
     } catch (error) {
@@ -569,7 +585,7 @@ export default function App() {
     }
     const result = scoreTap(tapTime, session.origin, session.duration, session.loop, session.onsets[hand]);
     if (!result) return;
-    syncTapCycle(result.cycle);
+    const currentCycle = syncTapCycle(result.cycle);
     const sign = result.offsetMs >= 0 ? "+" : "−";
     const msg = `${result.verdict} (${sign}${Math.abs(result.offsetMs)}ms)`;
     const setTapOut = hand === "L" ? setTapOutL : setTapOutR;
@@ -579,7 +595,7 @@ export default function App() {
     const bucket = result.verdict === "perfect" || result.verdict === "good" ? result.verdict : "bad";
     setScore((prev) => ({ ...prev, total: prev.total + 1, [bucket]: prev[bucket] + 1 }));
     const dot = { id: uid(), p: result.fraction, verdict: result.verdict };
-    setDots((prev) => [...prev, dot]);
+    if (currentCycle) setDots((prev) => [...prev, dot]);
   }, [stop, syncTapCycle]);
 
   // The UI reads the audio clock; it never mutates the scheduler's origin.
@@ -607,7 +623,7 @@ export default function App() {
       const session = sessionRef.current;
       const ctx = audioCtxRef.current;
       if (session && ctx && isPlayingRef.current) {
-        const now = ctx.currentTime;
+        const now = eventAudioTime(ctx, undefined, performance.now());
         const pos = playbackPosition(now, session.origin, session.duration, session.loop);
         const elapsed = pos.started ? pos.fraction * session.duration : now - session.countOrigin;
         const hasBeat = elapsed >= 0 && !pos.ended;
@@ -649,7 +665,7 @@ export default function App() {
         else start();
       } else if (e.key.toLowerCase() === "t" || e.key.toLowerCase() === "n") {
         e.preventDefault();
-        handleTap(e.key.toLowerCase() === "t" ? "L" : "R");
+        handleTap(e.key.toLowerCase() === "t" ? "L" : "R", e.timeStamp);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -657,214 +673,226 @@ export default function App() {
   }, [start, stop, handleTap]);
 
   // ============================
-  // Drag & drop + editing (virtual staff)
+  // Pointer-based editor: mouse, pen and touchscreen use the same path.
+  // Only actual note surfaces block touch scrolling. Pan mode and the navigation
+  // buttons keep full-length scores navigable even when every cell is occupied.
   // ============================
-  function onDragStartPalette(e, noteId) {
-    if (isPlayingRef.current) { e.preventDefault(); return; }
-    e.dataTransfer.effectAllowed = "copy";
-    const payload = { type: "palette", noteId };
-    dragPayloadRef.current = payload;
-    e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-  }
-
-  function onDragStartStaffItem(e, hand, itemUid) {
-    if (isPlayingRef.current) { e.preventDefault(); return; }
-    e.dataTransfer.effectAllowed = "move";
-    const payload = { type: "sequence", hand, uid: itemUid };
-    dragPayloadRef.current = payload;
-    e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    const next = { hand, uid: itemUid, willDelete: false };
-    dragStateRef.current = next;
-    setDragState(next);
-  }
-
-  const endDrag = useCallback(() => {
-    dragStateRef.current = null;
-    dragPayloadRef.current = null;
-    dragPointerRef.current = null;
-    cancelAnimationFrame(dragFrameRef.current);
-    dragFrameRef.current = 0;
-    if (insertionCursorRRef.current) insertionCursorRRef.current.hidden = true;
-    if (insertionCursorLRef.current) insertionCursorLRef.current.hidden = true;
-    setDragState(null);
-    setDropOverL(false);
-    setDropOverR(false);
-  }, []);
-
   const beatAtX = useCallback((track, x) => {
     const rect = track.getBoundingClientRect();
     return Math.max(0, Math.min(1, rect.width > 0 ? (x - rect.left) / rect.width : 0)) * durationBeats;
   }, [durationBeats]);
 
-  // Native dragleave fires when crossing children. Use the actual viewport bounds
-  // instead, and update the insertion marker without re-rendering the score.
-  useEffect(() => {
-    const rows = [
-      { hand: "R", scroll: staffScrollRRef.current, marker: insertionCursorRRef.current, seq: seqR },
-      { hand: "L", scroll: staffScrollLRef.current, marker: insertionCursorLRef.current, seq: seqL },
-    ];
-    function updatePointer(autoScroll = false) {
-      const pointer = dragPointerRef.current;
-      const payload = dragPayloadRef.current;
-      let active = null;
-      if (pointer && payload && !isPlayingRef.current) {
-        active = rows.find(({ scroll, hand }) => {
-          if (!scroll || (payload.type === "sequence" && payload.hand !== hand)) return false;
-          const rect = scroll.getBoundingClientRect();
-          const track = scroll.firstElementChild.getBoundingClientRect();
-          return pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= track.top && pointer.y <= track.bottom;
-        });
-      }
-      for (const row of rows) {
-        if (row.marker) row.marker.hidden = row !== active;
-      }
-      setDropOverR(active?.hand === "R");
-      setDropOverL(active?.hand === "L");
-      if (!active) return;
-      const { scroll, marker, seq } = active;
+  function staffForHand(hand) {
+    return hand === "L" ? staffScrollLRef.current : staffScrollRRef.current;
+  }
+
+  function sequenceForHand(hand) {
+    return hand === "L" ? seqL : seqR;
+  }
+
+  function containsPoint(element, x, y) {
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function targetAt(x, y, payload) {
+    if (payload.type === "sequence" && containsPoint(trashRef.current, x, y)) return "trash";
+    for (const hand of ["R", "L"]) {
+      const scroll = staffForHand(hand);
+      if (!scroll || !containsPoint(scroll, x, y) || !containsPoint(scroll.firstElementChild, x, y)) continue;
+      if (payload.type === "sequence" && payload.hand !== hand) continue;
+      return hand;
+    }
+    return null;
+  }
+
+  function updateDrag(gesture, autoScroll = false) {
+    if (gestureRef.current !== gesture || !gesture.active || isPlayingRef.current) return;
+    const { x, y, payload } = gesture;
+    const ghost = dragGhostRef.current;
+    if (ghost) {
+      ghost.hidden = false;
+      ghost.style.transform = `translate3d(${Math.min(window.innerWidth - 76, Math.max(0, x + 12))}px, ${Math.max(4, y - 64)}px, 0)`;
+    }
+    const target = targetAt(x, y, payload);
+    if (gesture.target !== target) {
+      gesture.target = target;
+      setDropOverR(target === "R");
+      setDropOverL(target === "L");
+      setDragState({ ...payload, willDelete: target === "trash" });
+    }
+    const rows = [["R", insertionCursorRRef.current], ["L", insertionCursorLRef.current]];
+    for (const [hand, marker] of rows) if (marker) marker.hidden = hand !== target;
+    if (target === "R" || target === "L") {
+      const scroll = staffForHand(target);
+      const track = scroll.firstElementChild;
+      const marker = target === "R" ? insertionCursorRRef.current : insertionCursorLRef.current;
       if (autoScroll) {
         const rect = scroll.getBoundingClientRect();
         const edge = Math.min(64, rect.width / 4);
-        const delta = pointer.x < rect.left + edge ? -Math.ceil((rect.left + edge - pointer.x) / edge * 20)
-          : pointer.x > rect.right - edge ? Math.ceil((pointer.x - rect.right + edge) / edge * 20) : 0;
+        const delta = x < rect.left + edge ? -Math.ceil((rect.left + edge - x) / edge * 20)
+          : x > rect.right - edge ? Math.ceil((x - rect.right + edge) / edge * 20) : 0;
         if (delta) {
           scroll.scrollLeft += delta;
-          for (const row of rows) if (row.scroll !== scroll && row.scroll) row.scroll.scrollLeft = scroll.scrollLeft;
+          const other = staffForHand(target === "R" ? "L" : "R");
+          if (other) other.scrollLeft = scroll.scrollLeft;
         }
       }
-      const beat = beatAtX(scroll.firstElementChild, pointer.x);
-      const snapped = insertionBeatForIndex(seq, insertionIndexForBeat(beat, seq));
+      const seq = sequenceForHand(target);
+      const snapped = insertionBeatForIndex(seq, insertionIndexForBeat(beatAtX(track, x), seq));
       if (marker) {
-        // A very wide note or an empty tail can put the snapped boundary offscreen.
-        // Keep the indicator visible at the nearest viewport edge, without changing
-        // the actual drop index. The arrow shows which way the true boundary lies.
-        const trackWidth = scroll.firstElementChild.getBoundingClientRect().width;
-        const target = snapped / durationBeats * trackWidth;
+        const position = snapped / durationBeats * track.getBoundingClientRect().width;
         const min = scroll.scrollLeft + 5;
-        const max = scroll.scrollLeft + scroll.clientWidth - 5;
-        const visible = Math.max(min, Math.min(max, target));
-        marker.style.setProperty("--insertion-position", `${visible}px`);
-        marker.dataset.edge = target < min ? "left" : target > max ? "right" : "none";
+        const max = Math.max(min, scroll.scrollLeft + scroll.clientWidth - 5);
+        marker.style.setProperty("--insertion-position", `${Math.max(min, Math.min(max, position))}px`);
+        marker.dataset.edge = position < min ? "left" : position > max ? "right" : "none";
       }
-    }
-    function tick() {
-      if (!dragPayloadRef.current) { dragFrameRef.current = 0; return; }
-      updatePointer(true);
-      dragFrameRef.current = requestAnimationFrame(tick);
-    }
-    function onDragOver(e) {
-      if (!dragPayloadRef.current) return;
-      dragPointerRef.current = { x: e.clientX, y: e.clientY };
-      updatePointer();
-      if (!dragFrameRef.current) dragFrameRef.current = requestAnimationFrame(tick);
-    }
-    function onDragLeave(e) {
-      if (e.target === document.documentElement && !e.relatedTarget) {
-        dragPointerRef.current = null;
-        updatePointer();
-      }
-    }
-    window.addEventListener("dragover", onDragOver);
-    window.addEventListener("dragleave", onDragLeave);
-    window.addEventListener("dragend", endDrag);
-    return () => {
-      window.removeEventListener("dragover", onDragOver);
-      window.removeEventListener("dragleave", onDragLeave);
-      window.removeEventListener("dragend", endDrag);
-      cancelAnimationFrame(dragFrameRef.current);
-      dragFrameRef.current = 0;
-    };
-  }, [seqR, seqL, durationBeats, beatAtX, endDrag]);
-
-  const shouldDeleteFromDrop = useCallback((hand, clientX, clientY) => {
-    const el = hand === "L" ? staffScrollLRef.current : staffScrollRRef.current;
-    if (!el) return false;
-    const rect = el.getBoundingClientRect();
-    const margin = 14;
-    return clientX < rect.left - margin || clientX > rect.right + margin ||
-      clientY < rect.top - margin || clientY > rect.bottom + margin;
-  }, []);
-
-  const removeSeqItem = useCallback((hand, itemUid) => {
-    if (isPlayingRef.current) return;
-    const setter = hand === "L" ? setSeqL : setSeqR;
-    setter((prev) => prev.filter((x) => x.uid !== itemUid));
-    resetFeedback();
-  }, [resetFeedback]);
-
-  useEffect(() => {
-    if (!dragState) return;
-    function onDragOver(e) {
-      const state = dragStateRef.current;
-      if (!state || isPlayingRef.current) return;
-      const onStaff = e.target instanceof Element && e.target.closest(".staffTab");
-      const willDelete = !onStaff && shouldDeleteFromDrop(state.hand, e.clientX, e.clientY);
-      if (willDelete) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-      }
-      if (willDelete !== state.willDelete) {
-        const next = { ...state, willDelete };
-        dragStateRef.current = next;
-        setDragState(next);
-      }
-    }
-    function onDrop(e) {
-      const state = dragStateRef.current;
-      if (!state || isPlayingRef.current || e.defaultPrevented) return;
-      if (e.target instanceof Element && e.target.closest(".staffTab")) return;
-      if (!shouldDeleteFromDrop(state.hand, e.clientX, e.clientY)) return;
-      e.preventDefault();
-      removeSeqItem(state.hand, state.uid);
-      endDrag();
-    }
-    window.addEventListener("dragover", onDragOver);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragover", onDragOver);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, [dragState, shouldDeleteFromDrop, removeSeqItem, endDrag]);
-
-  function onStaffDrop(hand, e) {
-    e.preventDefault();
-    let payload;
-    try { payload = JSON.parse(e.dataTransfer.getData("text/plain")); }
-    catch { endDrag(); return; }
-    const localPayload = dragPayloadRef.current;
-    endDrag();
-    if (isPlayingRef.current || !payload || typeof payload !== "object") return;
-    if (localPayload && (payload.type !== localPayload.type || payload.uid !== localPayload.uid || payload.noteId !== localPayload.noteId)) return;
-    const beatPos = beatAtX(e.currentTarget, e.clientX);
-    const setter = hand === "L" ? setSeqL : setSeqR;
-    const sequence = hand === "L" ? seqL : seqR;
-    const scroll = hand === "L" ? staffScrollLRef.current : staffScrollRRef.current;
-    const index = insertionIndexForBeat(beatPos, sequence);
-    const anchor = { beat: insertionBeatForIndex(sequence, index), viewportX: e.clientX - scroll.getBoundingClientRect().left };
-    if (payload.type === "palette") {
-      const def = defById.get(payload.noteId);
-      if (!def) return;
-      if (sequence.length >= MAX_NOTES_PER_HAND) {
-        setJsonIoMsg(`Maximum ${MAX_NOTES_PER_HAND} notes per hand.`);
-        return;
-      }
-      const item = { uid: uid(), id: def.id, name: def.name, beats: def.beats };
-      // Only carry an anchor into a geometry-changing update.
-      const next = sequence.slice();
-      next.splice(index, 0, item);
-      const r = hand === "R" ? next : seqR;
-      const l = hand === "L" ? next : seqL;
-      if (partitionDurationBeats(r, l, beatsPerBar) !== durationBeats || staffPixelsPerBeat(r, l) !== pixelsPerBeat) pendingScrollAnchorRef.current = anchor;
-      setter(next);
-      resetFeedback();
-    } else if (payload.type === "sequence") {
-      if (payload.hand !== hand) return;
-      const next = moveSequenceItem(sequence, payload.uid, beatPos);
-      if (next !== sequence) { setter(next); resetFeedback(); }
+    } else if (autoScroll && target !== "trash") {
+      // Scroll the page only deliberately near its top/bottom edge, not during
+      // normal dragging. This also reaches the LH row on very short screens.
+      const edge = 40;
+      if (y < edge) window.scrollBy(0, -Math.ceil((edge - y) / 4));
+      else if (y > window.innerHeight - edge) window.scrollBy(0, Math.ceil((y - window.innerHeight + edge) / 4));
     }
   }
 
+  function beginGesture(event, payload) {
+    if (isPlayingRef.current || gestureRef.current || (panMode && payload.type === "sequence") || !event.isPrimary || event.button !== 0) return;
+    event.stopPropagation();
+    // Set capture immediately: a touch that leaves a tile still delivers move,
+    // up and cancel to the same source, irrespective of the element underneath.
+    const source = event.currentTarget;
+    source.setPointerCapture(event.pointerId);
+    gestureRef.current = { payload, pointerId: event.pointerId, source, startX: event.clientX, startY: event.clientY,
+      x: event.clientX, y: event.clientY, active: false, target: undefined };
+  }
+
+  function onPointerMove(event) {
+    const gesture = gestureRef.current;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    gesture.x = event.clientX;
+    gesture.y = event.clientY;
+    if (!gesture.active) {
+      if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 6) return;
+      gesture.active = true;
+      setDragState({ ...gesture.payload, willDelete: false });
+      setSelectedItem(null);
+      setSelectedSymbol(null);
+    }
+    event.preventDefault();
+    updateDrag(gesture);
+    if (!dragFrameRef.current) {
+      function frame() {
+        if (gestureRef.current !== gesture) { dragFrameRef.current = 0; return; }
+        updateDrag(gesture, true);
+        dragFrameRef.current = requestAnimationFrame(frame);
+      }
+      dragFrameRef.current = requestAnimationFrame(frame);
+    }
+  }
+
+  function insertSymbol(hand, noteId, beatPos, viewportX) {
+    if (isPlayingRef.current) return;
+    const sequence = sequenceForHand(hand);
+    const def = defById.get(noteId);
+    if (!def) return;
+    if (sequence.length >= MAX_NOTES_PER_HAND) {
+      setJsonIoMsg(`Maximum ${MAX_NOTES_PER_HAND} notes per hand.`);
+      return;
+    }
+    const index = insertionIndexForBeat(beatPos, sequence);
+    const next = sequence.slice();
+    next.splice(index, 0, { uid: uid(), id: def.id, name: def.name, beats: def.beats });
+    const r = hand === "R" ? next : seqR;
+    const l = hand === "L" ? next : seqL;
+    if (Number.isFinite(viewportX) && (partitionDurationBeats(r, l, beatsPerBar) !== durationBeats || staffPixelsPerBeat(r, l) !== pixelsPerBeat)) {
+      pendingScrollAnchorRef.current = { beat: insertionBeatForIndex(sequence, index), viewportX };
+    }
+    (hand === "L" ? setSeqL : setSeqR)(next);
+    setSelectedItem(null);
+    resetFeedback();
+  }
+
+  function insertAtPointer(hand, noteId, x) {
+    const scroll = staffForHand(hand);
+    if (!scroll) return;
+    insertSymbol(hand, noteId, beatAtX(scroll.firstElementChild, x), x - scroll.getBoundingClientRect().left);
+  }
+
+  function removeSeqItem(hand, itemUid) {
+    if (isPlayingRef.current) return;
+    (hand === "L" ? setSeqL : setSeqR)(prev => prev.filter(item => item.uid !== itemUid));
+    setSelectedItem(null);
+    resetFeedback();
+  }
+
+  function onPointerUp(event) {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    const { payload, active } = gesture;
+    const x = event.clientX, y = event.clientY;
+    const target = active ? targetAt(x, y, payload) : null;
+    endDrag();
+    if (isPlayingRef.current) return;
+    if (active) {
+      // An outside drop cancels instead of deleting a note by mistake.
+      if (target === "trash" && payload.type === "sequence") removeSeqItem(payload.hand, payload.uid);
+      else if (target === "R" || target === "L") {
+        if (payload.type === "palette") insertAtPointer(target, payload.noteId, x);
+        else {
+          const sequence = sequenceForHand(target);
+          const next = moveSequenceItem(sequence, payload.uid, beatAtX(staffForHand(target).firstElementChild, x));
+          if (next !== sequence) { (target === "L" ? setSeqL : setSeqR)(next); resetFeedback(); }
+          setSelectedItem({ hand: target, uid: payload.uid });
+        }
+      }
+      return;
+    }
+    if (payload.type === "palette") {
+      setSelectedSymbol(previous => previous === payload.noteId ? null : payload.noteId);
+      setSelectedItem(null);
+      setPanMode(false);
+    } else if (selectedSymbol) insertAtPointer(payload.hand, selectedSymbol, x);
+    else setSelectedItem({ hand: payload.hand, uid: payload.uid });
+  }
+
+  function onPointerCancel(event) {
+    if (gestureRef.current?.pointerId === event.pointerId) endDrag();
+  }
+
+  useEffect(() => {
+    const cancel = () => { if (gestureRef.current) endDrag(); };
+    const onKey = event => { if (event.key === "Escape") cancel(); };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", cancel);
+      cancelAnimationFrame(dragFrameRef.current);
+    };
+  }, [endDrag]);
+
+  function scrollByPage(direction) {
+    const scroll = staffScrollLRef.current;
+    if (!scroll) return;
+    scroll.scrollLeft += direction * scroll.clientWidth * 0.8;
+    if (staffScrollRRef.current) staffScrollRRef.current.scrollLeft = scroll.scrollLeft;
+  }
+
+  function onStaffClick(hand, event) {
+    // Note clicks are handled by the pointer gesture. The track click is only
+    // for the empty background; never insert twice from the same gesture.
+    if (panMode || isPlayingRef.current || !selectedSymbol || event.target.closest(".noteStripItem")) return;
+    insertAtPointer(hand, selectedSymbol, event.clientX);
+  }
+
   function resetStaffView() {
+    endDrag();
+    setSelectedItem(null);
+    setSelectedSymbol(null);
     pendingScrollAnchorRef.current = null;
     if (scrollGeometryRef.current) scrollGeometryRef.current.left = 0;
     if (staffScrollRRef.current) staffScrollRRef.current.scrollLeft = 0;
@@ -883,11 +911,11 @@ export default function App() {
   // Render
   // ============================
   return (
-    <div className="wrap">
-      <h1>Rhythm Trainer: metronome + two hands (RH/LH) + keyboard tap</h1>
+    <div className="wrap" onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onLostPointerCapture={onPointerCancel}>
+      <h1>Rhythm Trainer</h1>
 
-      <div className="row">
-        <div className="card">
+      <details className="card settingsCard">
+        <summary>Tempo &amp; playback settings · {bpm} BPM · {beatsPerBar}/4</summary>
           <div className="controls" aria-label="Metronome">
             <div className="ctrlline">
               <label>
@@ -930,22 +958,6 @@ export default function App() {
                   </select>
                 </div>
               </label>
-
-              <div className="meter">
-                <div className={`led ${ledOn ? "on" : ""}`} aria-label="Visual pulse" />
-                <div className="readout" aria-label="Live readouts">
-                  <span className="pill">
-                    Beat <b>{beatOut}</b>
-                  </span>
-                  <span className="pill">
-                    Tap LH (T) <b>{tapOutL}</b>
-                  </span>
-                  <span className="pill">
-                    Tap RH (N) <b>{tapOutR}</b>
-                  </span>
-                </div>
-              </div>
-
             </div>
 
             <div className="ctrlline">
@@ -979,13 +991,6 @@ export default function App() {
             </div>
 
             <div className="btns" aria-label="Playback and options">
-              <button className="primary" onClick={isPlaying ? stop : start}>
-                {isPlaying ? "Stop" : "Start"}
-              </button>
-              <button onClick={clearSequence} disabled={isPlaying}>
-                Clear
-              </button>
-
               <label className="check">
                 <input
                   type="checkbox"
@@ -1031,36 +1036,61 @@ export default function App() {
                 Mostra cursore
               </label>
 
-              <span className="pill" aria-label="BPM">
-                BPM <b>{bpm}</b>
-              </span>
             </div>
-            {playbackError && <div role="alert" className="hint">{playbackError}</div>}
 
           </div>
-        </div>
+      </details>
 
-        <div className="card">
+      <div className={`card editorCard ${panMode ? "panMode" : ""} ${isPlaying ? "isPlaying" : ""}`}>
+        <div className="transportBar">
+          <button type="button" className="primary" onClick={isPlaying ? stop : start}>{isPlaying ? "Stop" : "Start"}</button>
+          <button type="button" onClick={clearSequence} disabled={isPlaying}>Clear</button>
+          <span className="pill">BPM <b>{bpm}</b></span>
+        </div>
+        <MidiPanel onTap={handleTap} isPlaying={isPlaying} />
+        <div className="editorTools" aria-label="Staff editing tools">
+          <button type="button" aria-pressed={panMode} className={panMode ? "selected" : ""} disabled={isPlaying} onClick={() => { endDrag(); setPanMode(previous => !previous); setSelectedSymbol(null); setSelectedItem(null); }}>{panMode ? "Pan mode · switch to edit" : "Pan / scroll"}</button>
+          <button type="button" onClick={() => scrollByPage(-1)} disabled={isPlaying} aria-label="Scroll staff left">←</button>
+          <button type="button" onClick={() => scrollByPage(1)} disabled={isPlaying} aria-label="Scroll staff right">→</button>
+          <>
+            <button type="button" onClick={() => insertSymbol("R", selectedSymbol, totalBeatsR)} disabled={isPlaying || !selectedSymbol}>+ RH</button>
+            <button type="button" onClick={() => insertSymbol("L", selectedSymbol, totalBeatsL)} disabled={isPlaying || !selectedSymbol}>+ LH</button>
+            <button type="button" disabled={!selectedSymbol} onClick={() => setSelectedSymbol(null)}>Cancel selection</button>
+          </>
+          <button ref={trashRef} type="button" className={`danger trashTarget ${dragState?.willDelete ? "armed" : ""}`} disabled={isPlaying || (!selectedItem && dragState?.type !== "sequence")} onClick={() => { if (selectedItem) removeSeqItem(selectedItem.hand, selectedItem.uid); }}>Delete note</button>
+        </div>
+        <div className="hint editorHint">{panMode ? "Swipe the score to scroll. Switch back to edit to move notes." : selectedSymbol ? `Selected: ${defById.get(selectedSymbol)?.name}. Tap a staff position or use + RH / + LH.` : "Drag to move a note. Tap to select it; drop on Delete note to remove it."}</div>
           <div className="palette" aria-label="Palette">
             <div className="hint">
-              <b>Palette</b> (drag symbols into the staff)
+              <b>Palette</b> · Drag a symbol, or select it and tap the staff
             </div>
 
             <div className="paletteTabs" aria-label="Symbol categories">
               {[["notes", "Notes"], ["dotted", "Dotted"], ["rests", "Rests"], ["triplets", "Triplets"]].map(([id, label]) => (
-                <button key={id} type="button" className={paletteCategory === id ? "selected" : ""}
+                <button key={id} type="button" disabled={isPlaying} className={paletteCategory === id ? "selected" : ""}
                   aria-pressed={paletteCategory === id} onClick={() => setPaletteCategory(id)}>{label}</button>
               ))}
             </div>
-            <div className="paletteGrid" role="list">
+            <div className="paletteGrid" role="group" aria-label="Rhythm symbols">
               {NOTE_LIBRARY.filter((n) => n.category === paletteCategory).map((n) => (
                 <div
                   key={n.id}
-                  className="noteTile"
-                  draggable={!isPlaying}
-                  role="listitem"
-                  onDragStart={(e) => onDragStartPalette(e, n.id)}
-                  onDragEnd={endDrag}
+                  className={`noteTile ${selectedSymbol === n.id ? "chosen" : ""}`}
+                  role="button"
+                  tabIndex={isPlaying ? -1 : 0}
+                  aria-disabled={isPlaying}
+                  aria-pressed={selectedSymbol === n.id}
+                  onPointerDown={(event) => beginGesture(event, { type: "palette", noteId: n.id })}
+                  onContextMenu={(event) => event.preventDefault()}
+                  onDragStart={(event) => event.preventDefault()}
+                  onKeyDown={(event) => {
+                    if (!isPlaying && (event.key === "Enter" || event.key === " ")) {
+                      event.preventDefault();
+                      setSelectedSymbol(previous => previous === n.id ? null : n.id);
+                      setSelectedItem(null);
+                      setPanMode(false);
+                    }
+                  }}
                   title={n.name}
                   data-note-id={n.id}
                   aria-label={n.name}
@@ -1075,10 +1105,6 @@ export default function App() {
               ))}
             </div>
           </div>
-        </div>
-      </div>
-
-      <div className="card">
         <div className="hint">
           <b>Virtual staff</b> — RH: <b>{totalBeatsR.toFixed(2)}</b> · LH: <b>{totalBeatsL.toFixed(2)}</b> · duration:{" "}
           <b>{durationBeats.toFixed(2)}</b> beats
@@ -1101,13 +1127,7 @@ export default function App() {
                       dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""
                     }`}
                     style={{ width: "100%", minWidth: `${staffTrackMinWidth}px`, "--bar-width": `${100 / barsCount}%` }}
-                    onDragOver={(e) => {
-                      const payload = dragPayloadRef.current;
-                      if (isPlayingRef.current || (payload?.type === "sequence" && payload.hand !== "R")) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = payload?.type === "sequence" ? "move" : "copy";
-                    }}
-                    onDrop={(e) => onStaffDrop("R", e)}
+                    onClick={(event) => onStaffClick("R", event)}
                     aria-label="Right hand staff: drop and drag"
                     role="application"
                   >
@@ -1132,16 +1152,17 @@ export default function App() {
                     <div
                       key={it.uid}
                       className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
-                        dragState?.uid === it.uid ? "dragging" : ""
+                        dragState?.uid === it.uid ? "dragging" : selectedItem?.uid === it.uid ? "chosen" : ""
                       } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
                         isRestId(it.id) ? "rest" : ""
                       }`}
                       style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                       title={`${it.name} · ${formatBeats(it.beats)} beats`}
-                      draggable={!isPlaying}
                       data-note-id={it.id}
-                      onDragStart={(e) => onDragStartStaffItem(e, "R", it.uid)}
-                      onDragEnd={endDrag}
+                      data-uid={it.uid}
+                      onContextMenu={(event) => event.preventDefault()}
+                      onDragStart={(event) => event.preventDefault()}
+                      onPointerDown={(event) => beginGesture(event, { type: "sequence", hand: "R", uid: it.uid, noteId: it.id })}
                     >
                       <span className={`noteStripGlyph${it.id.endsWith("_group") ? " grouped" : ""}`} aria-label={`${it.name}, ${formatBeats(it.beats)} beats`}>
                         <NoteGlyph id={it.id} staff />
@@ -1168,7 +1189,7 @@ export default function App() {
                     <div ref={insertionCursorRRef} className="insertionCursor" aria-hidden="true" hidden />
                   </div>
 
-                    {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                    {layoutR.items.length === 0 ? <div className="noteStripEmpty">Drag or tap a selected symbol.</div> : null}
                   </div>
                 </div>
 
@@ -1194,13 +1215,7 @@ export default function App() {
                       dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""
                     }`}
                     style={{ width: "100%", minWidth: `${staffTrackMinWidth}px`, "--bar-width": `${100 / barsCount}%` }}
-                    onDragOver={(e) => {
-                      const payload = dragPayloadRef.current;
-                      if (isPlayingRef.current || (payload?.type === "sequence" && payload.hand !== "L")) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = payload?.type === "sequence" ? "move" : "copy";
-                    }}
-                    onDrop={(e) => onStaffDrop("L", e)}
+                    onClick={(event) => onStaffClick("L", event)}
                     aria-label="Left hand staff: drop and drag"
                     role="application"
                   >
@@ -1225,16 +1240,17 @@ export default function App() {
                     <div
                       key={it.uid}
                       className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
-                        dragState?.uid === it.uid ? "dragging" : ""
+                        dragState?.uid === it.uid ? "dragging" : selectedItem?.uid === it.uid ? "chosen" : ""
                       } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
                         isRestId(it.id) ? "rest" : ""
                       }`}
                       style={{ left: `${it.leftPct}%`, width: `${it.widthPct}%` }}
                       title={`${it.name} · ${formatBeats(it.beats)} beats`}
-                      draggable={!isPlaying}
                       data-note-id={it.id}
-                      onDragStart={(e) => onDragStartStaffItem(e, "L", it.uid)}
-                      onDragEnd={endDrag}
+                      data-uid={it.uid}
+                      onContextMenu={(event) => event.preventDefault()}
+                      onDragStart={(event) => event.preventDefault()}
+                      onPointerDown={(event) => beginGesture(event, { type: "sequence", hand: "L", uid: it.uid, noteId: it.id })}
                     >
                       <span className={`noteStripGlyph${it.id.endsWith("_group") ? " grouped" : ""}`} aria-label={`${it.name}, ${formatBeats(it.beats)} beats`}>
                         <NoteGlyph id={it.id} staff />
@@ -1261,7 +1277,7 @@ export default function App() {
                     <div ref={insertionCursorLRef} className="insertionCursor" aria-hidden="true" hidden />
                   </div>
 
-                    {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag symbols from the palette.</div> : null}
+                    {layoutL.items.length === 0 ? <div className="noteStripEmpty">Drag or tap a selected symbol.</div> : null}
                   </div>
                 </div>
 
@@ -1271,6 +1287,26 @@ export default function App() {
 
         </div>
 
+        <div className="practicePads" aria-label="Touch rhythm pads">
+          {[["L", "LH (T)"], ["R", "RH (N)"]].map(([hand, label]) => <button key={hand} type="button" className="tapPad" disabled={!isPlaying}
+            onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); handleTap(hand, event.timeStamp); }}
+            onClick={event => { if (event.detail === 0) handleTap(hand, event.timeStamp); }}>{label}<span>{hand === "L" ? tapOutL : tapOutR}</span></button>)}
+        </div>
+              <div className="meter">
+                <div className={`led ${ledOn ? "on" : ""}`} aria-label="Visual pulse" />
+                <div className="readout" aria-label="Live readouts">
+                  <span className="pill">
+                    Beat <b>{beatOut}</b>
+                  </span>
+                  <span className="pill">
+                    Tap LH (T) <b>{tapOutL}</b>
+                  </span>
+                  <span className="pill">
+                    Tap RH (N) <b>{tapOutR}</b>
+                  </span>
+                </div>
+              </div>
+        {playbackError && <div role="alert" className="hint">{playbackError}</div>}
         <div className="partitionLegend compact">
           <span className="dot">
             <span className="sw acc" /> Barre attese (blu) · pallini = i tuoi tap
@@ -1294,17 +1330,17 @@ export default function App() {
           <span className="kbd">N</span> = Tap RH
         </div>
 
-        <div className="hint">Accuracy is calculated from recorded taps, not missed notes.</div>
+        <div className="hint">Accuracy is calculated from recorded taps, not missed notes. MIDI note-on events count as individual taps.</div>
         <div className="handStatsPanel" aria-label="Hand statistics">
           <div className="handScore" aria-label="Right hand statistics">
-            <div className="handScoreTitle">RH</div>
+            <div className="handScoreTitle">RH · {scoreR.total} taps</div>
             <div className="handScoreLine">Perfect {scoreR.total ? Math.round((scoreR.perfect / scoreR.total) * 100) : 0}%</div>
             <div className="handScoreLine">Good {scoreR.total ? Math.round((scoreR.good / scoreR.total) * 100) : 0}%</div>
             <div className="handScoreLine">Bad {scoreR.total ? Math.round((scoreR.bad / scoreR.total) * 100) : 0}%</div>
           </div>
 
           <div className="handScore" aria-label="Left hand statistics">
-            <div className="handScoreTitle">LH</div>
+            <div className="handScoreTitle">LH · {scoreL.total} taps</div>
             <div className="handScoreLine">Perfect {scoreL.total ? Math.round((scoreL.perfect / scoreL.total) * 100) : 0}%</div>
             <div className="handScoreLine">Good {scoreL.total ? Math.round((scoreL.good / scoreL.total) * 100) : 0}%</div>
             <div className="handScoreLine">Bad {scoreL.total ? Math.round((scoreL.bad / scoreL.total) * 100) : 0}%</div>
@@ -1423,6 +1459,7 @@ export default function App() {
           </div>
         </div>
       </div>
+      <div ref={dragGhostRef} className="dragGhost" hidden={!dragState} aria-hidden="true">{dragState && <NoteGlyph id={dragState.noteId} />}</div>
     </div>
   );
 }

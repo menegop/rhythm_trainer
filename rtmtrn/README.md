@@ -1,5 +1,26 @@
 # Rhythm Trainer
 
+## v5 — Tablet and MIDI input
+
+### MIDI practice
+
+- Open the app over HTTPS (GitHub Pages already provides HTTPS), or localhost. Plug in a USB MIDI keyboard or connect a Bluetooth MIDI controller supported by the operating system/browser.
+- Press **Connect MIDI** and allow access. The status shows detected devices; the latest note displays its note name, MIDI number, channel, velocity and assigned hand even before playback.
+- Open **MIDI settings** to select a device and choose keyboard split, left hand only, right hand only, or channel 1 = RH / channel 2 = LH. The default split is MIDI 60 (C4): lower notes = LH, C4 and above = RH. Use **Learn split** to select the first right-hand note by playing it, or move the slider.
+- Press **Start** to practice. Each Note On with nonzero velocity scores one tap for its assigned hand. Note Off, zero-velocity Note On, pedals, pitch bend and MIDI clock are ignored. A chord currently counts one tap per Note On, not one tap per chord. MIDI feedback uses the existing synthesized tap sounds, not a sampled piano instrument.
+- The timing uses the MIDI event timestamp and the output audio clock where available. The optional correction slider compensates remaining latency; positive values subtract delay from the recorded tap.
+- Devices are refreshed automatically after connection/disconnection. If no device appears, check OS MIDI/USB support, the cable/adapter and site permissions. The app cannot detect a device the browser does not expose.
+- Web MIDI is supported on Chrome for Android and supported desktop browsers. Safari on iPad/iPhone has no native Web MIDI support; a separate compatible MIDI bridge/browser is necessary. Touch pads and keyboard input remain available without MIDI.
+
+### Tablet editor
+
+The palette sits directly above the two staff rows. Touch, mouse and pen use Pointer Events with pointer capture. Drag a symbol to a hand, or tap a palette symbol and tap the desired position; **+ RH** / **+ LH** append the selected symbol. To move an existing note, drag it within its own staff; to remove it, select it and press **Delete note**, or drag it to that target. Releasing outside the staff and delete target cancels safely. **Pan / scroll** and the left/right arrows allow horizontal navigation; both tracks stay aligned. Dragging near the edge scrolls the score automatically. Starting playback hides the editing tools and enables the two touch practice pads; settings remain in the collapsible section above the editor.
+
+### Deployment
+
+This update is applied to the application directory (the same root as v3, containing `src/` and `package.json`). In the nested Git repository used for GitHub Pages, this directory is `rtmtrn/`. Keep the working repository-root `.github/workflows/deploy.yml` unchanged. The dependency list and lock resolutions are unchanged. Run `npm test`, `npm run lint`, `npm run build`, then commit and push to the existing branch. GitHub Actions performs the usual deployment.
+
+
 A React + Vite rhythm trainer with a two-hand rhythm editor, Web Audio metronome,
 looping playback, keyboard tap feedback, and JSON import/export.
 
