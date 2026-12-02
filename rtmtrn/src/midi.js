@@ -78,18 +78,56 @@ export function estimatedOutputLatency(context) {
   return (Number.isFinite(base) && base >= 0 ? base : 0) + (Number.isFinite(output) && output >= 0 ? output : 0);
 }
 
+function readOutputClock(context, now) {
+  if (typeof context.getOutputTimestamp !== "function") return null;
+  try {
+    const output = context.getOutputTimestamp();
+    if (Number.isFinite(output?.contextTime) && output.contextTime >= 0 &&
+        Number.isFinite(output?.performanceTime) && output.performanceTime > 0 &&
+        Math.abs(now - output.performanceTime) < 1000) return output;
+  } catch { /* Some implementations expose the method before audio is ready. */ }
+  return null;
+}
+
+// The render-ahead gap is a second diagnostic, not a physical loopback
+// measurement. Do not invent a value when the browser lacks a valid clock.
+export function outputClockLeadMs(context, now) {
+  const current = context.currentTime;
+  const output = readOutputClock(context, now);
+  if (!output) return null;
+  return Math.max(0, (current - output.contextTime - (now - output.performanceTime) / 1000) * 1000);
+}
+
 // Map an input timestamp to the audio output clock, not the render-ahead
 // clock. The fallback subtracts reported audio latency where available.
 export function eventAudioTime(context, timestamp, now, correctionMs = 0) {
   const current = context.currentTime;
   const eventTime = validTimestamp(timestamp, now) ? Math.min(timestamp, now) : now;
   const correction = (Number.isFinite(correctionMs) ? correctionMs : 0) / 1000;
-  if (typeof context.getOutputTimestamp === "function") {
-    const output = context.getOutputTimestamp();
-    if (Number.isFinite(output?.contextTime) && Number.isFinite(output?.performanceTime) &&
-        output.performanceTime > 0 && Math.abs(now - output.performanceTime) < 1000) {
-      return Math.min(current, output.contextTime + (eventTime - output.performanceTime) / 1000) - correction;
-    }
-  }
+  const output = readOutputClock(context, now);
+  if (output) return Math.min(current, output.contextTime + (eventTime - output.performanceTime) / 1000) - correction;
   return current - estimatedOutputLatency(context) - (now - eventTime) / 1000 - correction;
+}
+
+// Keep a small rolling set of uncorrected MIDI timing errors. This is a
+// playing-to-reference measurement, NOT a hardware loopback latency test.
+export function createTimingOffsetTracker(limit = 32) {
+  const values = [];
+  const median = sorted => {
+    const center = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[center] : (sorted[center - 1] + sorted[center]) / 2;
+  };
+  return {
+    record(offsetMs) {
+      if (!Number.isFinite(offsetMs)) return;
+      values.push(offsetMs);
+      if (values.length > limit) values.shift();
+    },
+    summary() {
+      if (!values.length) return null;
+      const center = median(values.slice().sort((a, b) => a - b));
+      const spread = median(values.map(value => Math.abs(value - center)).sort((a, b) => a - b));
+      return { count: values.length, medianMs: center, madMs: spread };
+    },
+  };
 }

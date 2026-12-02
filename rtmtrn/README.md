@@ -1,5 +1,24 @@
 # Rhythm Trainer
 
+## v7 — Audio timing diagnosis and screen wake lock
+
+### Playing a physical keyboard
+
+- MIDI note-on events still use their original browser timestamp and are scored immediately. **MIDI monitor sound** in MIDI settings is now off by default: a keyboard with local audio no longer triggers a second, delayed browser tone. A silent MIDI controller can opt in. **Tap sound (touch / computer)** remains independent and on by default.
+- To test synchronization with an audible keyboard, select the RH quarter-note preset, enable the metronome, turn off **Suono note** (reference-note audio), leave MIDI monitor off and MIDI timing correction at 0. Play steady quarter notes against the audible click for 20–32 taps.
+- Open **Timing diagnostics** during playback or after Stop. The recent raw MIDI timing median is the signed median of up to 32 uncorrected offsets from the nearest expected onset; positive means late. MAD (median absolute deviation) measures the spread. This includes the player's timing and hardware/browser timing; it is not a measurement of physical MIDI or audio latency. Use simple quarter notes, not a dense score, for comparison. A MIDI correction changes scoring only; it cannot speed up an audible tone.
+- Audio timing diagnostics show reported base and device output latency (partial if only one is exposed), estimated render lead from the output timestamp, and the requested audio profile. The metronome is now scheduled 250 ms ahead to tolerate main-thread stalls; this does not add 250 ms to live MIDI audio or alter musical onset times.
+- **Minimum audio latency (5 ms request)** in Tempo & playback settings is an optional numeric Web Audio latency hint. Stop before changing it; the next Start creates a new context. The browser may ignore this request or choose a larger buffer. If the sound crackles or is unstable, turn the option off to return to the standard interactive profile. A numerical hint rejected at construction falls back to interactive. Use wired USB MIDI, internal or wired speakers/headphones rather than Bluetooth audio. A silent controller whose sound must be produced by the tablet remains subject to audio output buffering.
+
+### Keeping the tablet screen on
+
+**Keep screen awake** is enabled by default in the transport bar while the app is visible, including pauses between exercises. It uses the browser's Screen Wake Lock API (HTTPS/localhost; supported browsers only). The status indicates whether the request succeeded. The lock is released when the setting is unchecked, the page becomes hidden, or the component is removed, and is reacquired when the page becomes visible again. If the system revokes or refuses it, use **Retry** or change the device's battery/power settings. No hidden video, background audio workaround or periodic forced retry is used. Disable the option when not needed to save battery. The browser/OS can still refuse or revoke a lock; physical screen timeout and end-to-end keyboard audio latency require testing on the target device.
+
+### Validation and deployment
+
+50 Node tests pass (the previous 39 plus 11 new timing and wake-lock tests). Offline Chromium integration using React 19.1.1 and transpiled JSX tested simulated wake-lock acquisition, disable, visibility changes, revocation/retry, MIDI scoring with monitor off, monitor opt-in, live diagnostics, and switching between the 5 ms request and interactive audio contexts. MIDI and wake-lock hardware were simulated; no physical tablet or keyboard was available. The exact locked npm dependencies could not be installed (registry DNS/network unavailable), so Vite build and ESLint must still pass in GitHub Actions. No new dependencies or changes to the existing repository-root GitHub Pages workflow are needed. Apply to the same application directory as v6.
+
+
 ## v6 — Low-latency playback and MIDI feedback
 
 - Playback no longer re-renders the React editor on every beat, note highlight or MIDI message. Each input is scored immediately using its original event timestamp; the feedback layer batches display updates on the next animation frame. A delayed JS callback does not change a valid event's timestamp.

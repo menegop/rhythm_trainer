@@ -72,3 +72,20 @@ export function playTapSound(ctx, active, buffer) {
   source.onended = dispose;
   try { source.start(); } catch (error) { dispose(); throw error; }
 }
+
+// A numeric hint is an experiment, not a guarantee: browsers and hardware
+// choose the real buffer size. Keep the standard interactive mode available.
+export function createPracticeAudioContext(AudioContextClass, minimumLatency) {
+  if (minimumLatency) {
+    try {
+      return { context: new AudioContextClass({ latencyHint: 0.005 }), request: "5 ms" };
+    } catch { /* Older implementations may reject numeric hints. */ }
+  }
+  return { context: new AudioContextClass({ latencyHint: "interactive" }), request: minimumLatency ? "interactive (fallback)" : "interactive" };
+}
+
+// MIDI keyboards with local audio should not be doubled by a delayed browser
+// tone. A silent MIDI controller can explicitly opt into the monitor.
+export function shouldMonitorTap(input, touchMonitorEnabled) {
+  return input?.source === "midi" ? input.monitor === true : touchMonitorEnabled;
+}

@@ -1186,3 +1186,10 @@ button:disabled {
 .viewportChunk .noteStripItem { pointer-events: auto; }
 .editorCard.panMode .viewportChunk .noteStripItem,
 .editorCard.isPlaying .viewportChunk .noteStripItem { pointer-events: none; }
+
+/* v7: a compact, independent screen wake-lock control in the transport. */
+.wakeLockControl { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-size: 12px; }
+.wakeLockControl .check { margin: 0; }
+.wakeLockStatus { color: var(--muted); font-size: 12px; }
+.wakeLockStatus.ready { color: var(--ok); }
+.transportBar .wakeRetry { min-width: 0; padding: 5px 8px; font-size: 12px; }

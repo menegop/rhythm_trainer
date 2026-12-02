@@ -5,10 +5,11 @@ import {
   playbackPosition, scoreTap, insertionIndexForBeat, moveSequenceItem,
   beatsToTicks, ticksToBeats, sequenceBeats, partitionDurationBeats, staffPixelsPerBeat, insertionBeatForIndex, formatBeats,
 } from "./rhythm.js";
-import { playTone, cancelTones, prepareTapSound, playTapSound } from "./audio.js";
+import { playTone, cancelTones, prepareTapSound, playTapSound, createPracticeAudioContext, shouldMonitorTap } from "./audio.js";
 import NoteGlyph from "./NoteGlyph.jsx";
 import MidiPanel from "./MidiPanel.jsx";
-import { eventAudioTime, estimatedOutputLatency } from "./midi.js";
+import WakeLockControl from "./WakeLockControl.jsx";
+import { eventAudioTime, estimatedOutputLatency, outputClockLeadMs, createTimingOffsetTracker } from "./midi.js";
 import { createPlaybackFeedback, createVisualClock, cursorPosition, followScrollPosition, viewportChunks } from "./livePlayback.js";
 import "./App.css";
 
@@ -89,7 +90,9 @@ function currentUidAt(events, offset) {
 // Timing / scoring constants
 // ============================
 const SCHED_LOOKAHEAD_MS = 25;
-const SCHEDULE_AHEAD_SEC = 0.12;
+// Schedule predictable beats early to absorb main-thread stalls. This does
+// not add latency to MIDI taps: live monitor audio is never queued here.
+const SCHEDULE_AHEAD_SEC = 0.25;
 
 const TEMPO_PRESETS = [
   { id: "largo", label: "Largo", bpm: 50 },
@@ -260,6 +263,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [noteSoundEnabled, setNoteSoundEnabled] = useState(true);
   const [tapSoundEnabled, setTapSoundEnabled] = useState(true);
+  const [minimumAudioLatency, setMinimumAudioLatency] = useState(false);
   const editorRef = useRef(null);
   const feedbackRef = useRef(null);
 
@@ -279,6 +283,7 @@ export default function App() {
   const [jsonIoMsg, setJsonIoMsg] = useState("");
 
   const audioCtxRef = useRef(null);
+  const audioProfileRef = useRef(null);
   const activeTonesRef = useRef(new Set());
   const schedulerTimerRef = useRef(null);
   const isPlayingRef = useRef(false);
@@ -482,8 +487,13 @@ export default function App() {
     try {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       if (!AudioContext) throw new Error("Web Audio is not supported by this browser.");
-      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
-        audioCtxRef.current = new AudioContext({ latencyHint: "interactive" });
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed" || audioProfileRef.current?.minimum !== minimumAudioLatency) {
+        const previous = audioCtxRef.current;
+        audioCtxRef.current = null;
+        if (previous && previous.state !== "closed") previous.close().catch(() => {});
+        const created = createPracticeAudioContext(AudioContext, minimumAudioLatency);
+        audioCtxRef.current = created.context;
+        audioProfileRef.current = { minimum: minimumAudioLatency, request: created.request };
       }
       const ctx = audioCtxRef.current;
       if (ctx.state !== "running") await ctx.resume();
@@ -491,10 +501,12 @@ export default function App() {
       if (ctx.state !== "running") throw new Error("The audio context could not start.");
 
       const timeline = buildTimeline(seqR, seqL, beatsPerBar, secondsPerBeat);
-      const tapBuffers = tapSoundEnabled ? {
+      // Prepare both monitors once, even if touch feedback is off: MIDI
+      // monitoring is a separate, opt-in setting for silent controllers.
+      const tapBuffers = {
         L: prepareTapSound(ctx, 330, 0.16 * vol),
         R: prepareTapSound(ctx, 660, 0.16 * vol),
-      } : { L: null, R: null };
+      };
       // Finish the Start commit and prepare note lookup before choosing the
       // musical origin. Large scores must not consume the first audio beat.
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -523,7 +535,8 @@ export default function App() {
       const session = {
         ...timeline, origin, countOrigin, countDuration, countEvents, countInBeats,
         cursor: { cycle: 0, index: 0 }, countCursor: { cycle: 0, index: 0 },
-        loop, vol, secondsPerBeat, tapBuffers, visualR, visualL,
+        loop, vol, secondsPerBeat, tapBuffers, visualR, visualL, tapSoundEnabled,
+        midiTiming: createTimingOffsetTracker(), audioRequest: audioProfileRef.current.request,
       };
       sessionRef.current = session;
 
@@ -566,9 +579,9 @@ export default function App() {
       stop();
       setPlaybackError(`Playback failed: ${error.message || error}`);
     }
-  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, tapSoundEnabled, resetFeedback, stop, endDrag]);
+  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, tapSoundEnabled, minimumAudioLatency, resetFeedback, stop, endDrag]);
 
-  const handleTap = useCallback((hand, timestamp, correctionMs = 0, receivedAt = performance.now()) => {
+  const handleTap = useCallback((hand, timestamp, correctionMs = 0, receivedAt = performance.now(), input = null) => {
     const session = sessionRef.current;
     const ctx = audioCtxRef.current;
     if (!session || !ctx || ctx.state !== "running" || !isPlayingRef.current) return;
@@ -576,7 +589,7 @@ export default function App() {
     // immediate and never passes through the metronome's lookahead scheduler.
     const tapTime = eventAudioTime(ctx, timestamp, receivedAt, correctionMs);
     try {
-      playTapSound(ctx, activeTonesRef.current, session.tapBuffers[hand]);
+      if (shouldMonitorTap(input, session.tapSoundEnabled)) playTapSound(ctx, activeTonesRef.current, session.tapBuffers[hand]);
     } catch (error) {
       stop();
       setPlaybackError(`Playback failed: ${error.message || error}`);
@@ -584,6 +597,11 @@ export default function App() {
     }
     const result = scoreTap(tapTime, session.origin, session.duration, session.loop, session.onsets[hand]);
     if (result) feedbackRef.current?.recordTap(hand, result);
+    if (input?.source === "midi") {
+      const rawTime = tapTime + correctionMs / 1000;
+      const raw = correctionMs ? scoreTap(rawTime, session.origin, session.duration, session.loop, session.onsets[hand]) : result;
+      if (raw) session.midiTiming.record(raw.offsetMs);
+    }
   }, [stop]);
 
   // One animation frame updates two compositor transforms and the small live
@@ -644,9 +662,16 @@ export default function App() {
         const interval = frameMs - diagnosticStart;
         if (interval >= 1000) {
           const fps = Math.round(diagnosticFrames * 1000 / interval);
-          const output = Number.isFinite(ctx.baseLatency) || Number.isFinite(ctx.outputLatency)
-            ? `${(estimatedOutputLatency(ctx) * 1000).toFixed(1)} ms` : "unknown";
-          feedback?.setDiagnostics(`${fps} fps · Longest frame ${longestFrame.toFixed(1)} ms · Audio output estimate ${output}`);
+          const hasBase = Number.isFinite(ctx.baseLatency);
+          const hasDevice = Number.isFinite(ctx.outputLatency);
+          const output = hasBase || hasDevice
+            ? `${(estimatedOutputLatency(ctx) * 1000).toFixed(1)} ms${hasBase && hasDevice ? "" : " (partial)"}` : "unknown";
+          const lead = outputClockLeadMs(ctx, performance.now());
+          const base = Number.isFinite(ctx.baseLatency) ? `${(ctx.baseLatency * 1000).toFixed(1)} ms` : "unknown";
+          const device = Number.isFinite(ctx.outputLatency) ? `${(ctx.outputLatency * 1000).toFixed(1)} ms` : "unknown";
+          const timing = session.midiTiming.summary();
+          const timingText = timing ? `${timing.medianMs >= 0 ? "+" : ""}${timing.medianMs.toFixed(1)} ms · MAD ${timing.madMs.toFixed(1)} ms · ${timing.count} taps` : "waiting for MIDI taps";
+          feedback?.setDiagnostics(`${fps} fps · Longest frame ${longestFrame.toFixed(1)} ms · Audio output estimate ${output} (base ${base}, device ${device}) · Render lead ${lead === null ? "unknown" : `${lead.toFixed(1)} ms`} · Request ${session.audioRequest} · Raw MIDI timing median ${timingText}`);
           diagnosticStart = frameMs;
           diagnosticFrames = 0;
           longestFrame = 0;
@@ -1020,7 +1045,12 @@ export default function App() {
 
               <label className="check">
                 <input type="checkbox" checked={tapSoundEnabled} disabled={isPlaying} onChange={(e) => setTapSoundEnabled(Boolean(e.target.checked))} />
-                Tap sound
+                Tap sound (touch / computer)
+              </label>
+
+              <label className="check" title="Experimental 5 ms audio buffer request. The browser may ignore it. Turn off if audio crackles.">
+                <input type="checkbox" checked={minimumAudioLatency} disabled={isPlaying} onChange={e => setMinimumAudioLatency(e.target.checked)} />
+                Minimum audio latency (5 ms request)
               </label>
 
               <label className="check">
@@ -1058,6 +1088,7 @@ export default function App() {
           <button type="button" className="primary" onClick={isPlaying ? stop : start}>{isPlaying ? "Stop" : "Start"}</button>
           <button type="button" onClick={clearSequence} disabled={isPlaying}>Clear</button>
           <span className="pill">BPM <b>{bpm}</b></span>
+          <WakeLockControl />
         </div>
         <MidiPanel onTap={handleTap} isPlaying={isPlaying} />
         <div className="editorTools" aria-label="Staff editing tools">
@@ -1339,7 +1370,7 @@ export default function App() {
         <details className="timingDiagnostics">
           <summary>Timing diagnostics</summary>
           <div className="hint" data-live="diagnostics" />
-          <div className="hint">Audio output latency is a browser estimate, not the full keyboard-to-speaker delay. Disable Tap sound if your keyboard produces its own audio.</div>
+          <div className="hint">Audio output latency is a browser estimate, not the full keyboard-to-speaker delay. Raw MIDI timing median uses the last 32 uncorrected taps; positive means late. MAD measures the spread. Test with quarter notes at a slow tempo, MIDI monitor off and reference note sound off. This measures playing against the reference, not hardware latency.</div>
         </details>
         <div className="hint">Accuracy is calculated from recorded taps, not missed notes. MIDI note-on events count as individual taps.</div>
         <div className="handStatsPanel" aria-label="Hand statistics">

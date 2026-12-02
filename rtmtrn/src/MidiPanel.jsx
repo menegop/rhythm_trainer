@@ -10,6 +10,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
   const [mode, setMode] = useState("split");
   const [split, setSplit] = useState(60);
   const [offset, setOffset] = useState(0);
+  const [monitor, setMonitor] = useState(false);
   const activityRef = useRef(null);
   const activityFrame = useRef(0);
   const pendingActivity = useRef(null);
@@ -19,8 +20,8 @@ export default function MidiPanel({ onTap, isPlaying }) {
   const learning = useRef(false);
   const [learnSplit, setLearnSplit] = useState(false);
   useLayoutEffect(() => {
-    configuration.current = { device, mode, split, offset, onTap, isPlaying };
-  }, [device, mode, split, offset, onTap, isPlaying]);
+    configuration.current = { device, mode, split, offset, monitor, onTap, isPlaying };
+  }, [device, mode, split, offset, monitor, onTap, isPlaying]);
   useEffect(() => () => { request.current += 1; cancelAnimationFrame(activityFrame.current); activityFrame.current = 0; }, []);
 
   const clearActivity = useCallback(() => {
@@ -62,7 +63,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
     }
     const hand = midiHand(message, config.mode, config.split);
     // Score every strike synchronously; only the diagnostic paint is batched.
-    if (hand) config.onTap(hand, message.timestamp, config.offset, receivedAt);
+    if (hand) config.onTap(hand, message.timestamp, config.offset, receivedAt, { source: "midi", monitor: config.monitor });
     publishActivity(message, hand, receivedAt);
   }, [publishActivity]);
 
@@ -117,6 +118,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
         {connecting ? "Connecting…" : access ? "Disconnect MIDI" : "Connect MIDI"}
       </button>
       <span className={`midiStatus ${activeInputs.length ? "ready" : ""}`} role="status">{status}</span>
+      {access && <span className="midiStatus">Monitor {monitor ? "on" : "off (keyboard audio)"}</span>}
       <span ref={activityRef} className="midiActivity" aria-label="Last MIDI note" hidden={!access} />
     </div>
     {!supported && <div className="hint">MIDI requires HTTPS and a supported browser. Safari on iPad does not provide native Web MIDI.</div>}
@@ -136,9 +138,10 @@ export default function MidiPanel({ onTap, isPlaying }) {
           </select></label>
           {mode === "split" && <div className="splitControls"><label>First RH note: {midiNoteName(split)} ({split})<input type="range" min="0" max="127" value={split} disabled={isPlaying} onChange={event => setSplit(Number(event.target.value))} /></label>
             <button type="button" disabled={isPlaying || !activeInputs.length} onClick={() => { learning.current = !learning.current; setLearnSplit(learning.current); }}>{learnSplit && !isPlaying ? "Press a MIDI key… (cancel)" : "Learn split"}</button></div>}
+          <label className="check" title="Only for a silent MIDI controller; a keyboard with its own sound should leave this off."><input type="checkbox" checked={monitor} onChange={event => setMonitor(event.target.checked)} /> MIDI monitor sound</label>
           <label>MIDI timing correction: {offset > 0 ? "+" : ""}{offset} ms<input type="range" min="-200" max="200" step="5" disabled={isPlaying} value={offset} onChange={event => setOffset(Number(event.target.value))} /></label>
         </div>
-        <div className="hint">Positive timing correction subtracts delay from recorded taps. MIDI dispatch measures browser event delivery only (not the hardware/audio delay). Note-off, pedals and MIDI clock are ignored.</div>
+        <div className="hint">Leave MIDI monitor sound off if your keyboard produces audio: the browser tone is delayed by its audio output buffer. Enable it only for silent controllers. Positive timing correction changes the score only, never actual sound latency. MIDI dispatch measures browser event delivery, not hardware/audio delay. Note-off, pedals and MIDI clock are ignored.</div>
       </details>
     </>}
   </section>;
