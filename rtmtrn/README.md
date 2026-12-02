@@ -1,5 +1,21 @@
 # Rhythm Trainer
 
+## v6 — Low-latency playback and MIDI feedback
+
+- Playback no longer re-renders the React editor on every beat, note highlight or MIDI message. Each input is scored immediately using its original event timestamp; the feedback layer batches display updates on the next animation frame. A delayed JS callback does not change a valid event's timestamp.
+- The playhead uses a compositor-friendly pixel transform, a lightly stabilized audio output clock, and a continuous synchronized scroll position. Smoothing is visual only; scoring, beat indications and cycle boundaries use the unfiltered output clock. Track dimensions are cached and refreshed on resize, not measured on each frame.
+- Large scores are grouped into small viewport chunks. Only groups near the visible area are laid out during playback; all groups are restored on Stop. The complete score and all onsets remain in the timing engine throughout playback. To bound DOM growth, each hand displays at most its most recent 2048 tap markers in the current cycle; cumulative scoring counts every tap.
+- The AudioContext explicitly requests interactive latency (the browser chooses the actual buffering). Short monitoring sounds are prepared before playback, with a 1 ms attack. Each incoming tap starts a buffer source immediately, independently of the metronome's lookahead scheduler. **Tap sound** in Tempo & playback settings can be disabled when using a keyboard's own audio; metronome, reference sounds and scoring remain independent.
+- **MIDI dispatch** next to the last received note reports the time from the browser's event timestamp to the callback, plus the peak since connecting. **Timing diagnostics** reports frame rate, longest recent frame and the browser's estimated audio output latency. These are diagnostic components, not measurements of full physical keyboard-to-speaker latency. The existing MIDI timing correction still subtracts an optional offset from the score only; it does not reduce real delay.
+- Prefer wired USB MIDI and wired audio or the device's speakers. Bluetooth audio, OS/driver buffers, the physical keyboard and the display refresh rate can add latency which the website cannot eliminate.
+
+### Validation and deployment
+
+39 Node tests pass (the previous 32 plus seven timing/audio/viewport tests). Offline Chromium tests with the available React 19.1.1 runtime cover touch and mouse editing, MIDI routing/hot-plug, a burst of 100 note-on events, loop marker clearing, cumulative totals, count-in exclusion, monitor muting, automatic non-loop stop and restoration of a 1200-note editor. A four-second synthetic comparison (820 x 1180 viewport, 1200 sixteenth notes, 4x CPU throttling, rapid simulated MIDI) measured about 11 fps for v5 and 35 fps for v6; this is a stress-test comparison, not a physical tablet or MIDI latency measurement. The exact npm dependency cache is incomplete in the review environment, so the declared Vite production build and ESLint must still pass in GitHub Actions. No physical MIDI device was available for testing.
+
+Apply the update to the same application directory as v5. Keep the existing repository-root GitHub Pages workflow unchanged. Dependencies and lockfile resolutions are unchanged; only the project version is incremented. Exported JSON and saved library IDs remain compatible.
+
+
 ## v5 — Tablet and MIDI input
 
 ### MIDI practice

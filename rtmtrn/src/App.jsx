@@ -5,10 +5,11 @@ import {
   playbackPosition, scoreTap, insertionIndexForBeat, moveSequenceItem,
   beatsToTicks, ticksToBeats, sequenceBeats, partitionDurationBeats, staffPixelsPerBeat, insertionBeatForIndex, formatBeats,
 } from "./rhythm.js";
-import { playTone, cancelTones } from "./audio.js";
+import { playTone, cancelTones, prepareTapSound, playTapSound } from "./audio.js";
 import NoteGlyph from "./NoteGlyph.jsx";
 import MidiPanel from "./MidiPanel.jsx";
-import { eventAudioTime } from "./midi.js";
+import { eventAudioTime, estimatedOutputLatency } from "./midi.js";
+import { createPlaybackFeedback, createVisualClock, cursorPosition, followScrollPosition, viewportChunks } from "./livePlayback.js";
 import "./App.css";
 
 // ============================
@@ -257,17 +258,10 @@ export default function App() {
 
   // --- playback UI
   const [isPlaying, setIsPlaying] = useState(false);
-  const [ledOn, setLedOn] = useState(false);
-  const [beatOut, setBeatOut] = useState("—");
-  const [tapOutL, setTapOutL] = useState("—");
-  const [tapOutR, setTapOutR] = useState("—");
-  const [playingUidL, setPlayingUidL] = useState(null);
-  const [playingUidR, setPlayingUidR] = useState(null);
-
-  const [scoreL, setScoreL] = useState({ perfect: 0, good: 0, bad: 0, total: 0 });
-  const [scoreR, setScoreR] = useState({ perfect: 0, good: 0, bad: 0, total: 0 });
-
   const [noteSoundEnabled, setNoteSoundEnabled] = useState(true);
+  const [tapSoundEnabled, setTapSoundEnabled] = useState(true);
+  const editorRef = useRef(null);
+  const feedbackRef = useRef(null);
 
   // --- drag UI
   const [dropOverR, setDropOverR] = useState(false);
@@ -301,9 +295,6 @@ export default function App() {
   const insertionCursorRRef = useRef(null);
   const insertionCursorLRef = useRef(null);
   const dragFrameRef = useRef(0);
-  const tapCycleRef = useRef(0);
-  const [tapDotsR, setTapDotsR] = useState([]);
-  const [tapDotsL, setTapDotsL] = useState([]);
   const timelineCursorRRef = useRef(null);
   const timelineCursorLRef = useRef(null);
 
@@ -325,13 +316,16 @@ export default function App() {
     if (!elR || !elL) return;
     function sync(from, to) {
       if (isSyncingStaffScrollRef.current) return;
-      if (Math.abs(to.scrollLeft - from.scrollLeft) > 0.5) {
+      const left = from.scrollLeft;
+      const geometry = scrollGeometryRef.current;
+      // A playback frame already moved both tracks together.
+      if (isPlayingRef.current && geometry && Math.abs(geometry.left - left) < 0.5) return;
+      if (Math.abs(to.scrollLeft - left) > 0.5) {
         isSyncingStaffScrollRef.current = true;
-        to.scrollLeft = from.scrollLeft;
+        to.scrollLeft = left;
         isSyncingStaffScrollRef.current = false;
       }
-      const geometry = scrollGeometryRef.current;
-      if (geometry) geometry.left = from.scrollLeft;
+      if (geometry) geometry.left = left;
     }
     const onScrollR = () => sync(elR, elL);
     const onScrollL = () => sync(elL, elR);
@@ -359,19 +353,23 @@ export default function App() {
       elL.scrollLeft = Math.max(0, x);
       elR.scrollLeft = elL.scrollLeft;
     }
-    scrollGeometryRef.current = { width, duration: durationBeats, left: elL.scrollLeft };
+    scrollGeometryRef.current = { width, viewport: elL.clientWidth, duration: durationBeats, left: elL.scrollLeft };
     // Refresh the geometry when the viewport changes, including mobile resizing.
     const observer = new ResizeObserver(() => {
       const geometry = scrollGeometryRef.current;
       if (!geometry || geometry.width <= 0) return;
       const newWidth = elL.firstElementChild.getBoundingClientRect().width;
-      if (newWidth <= 0 || newWidth === geometry.width) return;
-      const beat = geometry.left / geometry.width * geometry.duration;
-      elL.scrollLeft = Math.max(0, beat / geometry.duration * newWidth);
-      elR.scrollLeft = elL.scrollLeft;
-      scrollGeometryRef.current = { ...geometry, width: newWidth, left: elL.scrollLeft };
+      const viewport = elL.clientWidth;
+      if (newWidth <= 0 || (newWidth === geometry.width && viewport === geometry.viewport)) return;
+      if (!isPlayingRef.current) {
+        const beat = geometry.left / geometry.width * geometry.duration;
+        elL.scrollLeft = Math.max(0, beat / geometry.duration * newWidth);
+        elR.scrollLeft = elL.scrollLeft;
+      }
+      scrollGeometryRef.current = { ...geometry, width: newWidth, viewport, left: elL.scrollLeft };
     });
     observer.observe(elL);
+    observer.observe(elL.firstElementChild);
     return () => observer.disconnect();
   }, [staffTrackMinWidth, durationBeats]);
 
@@ -407,25 +405,21 @@ export default function App() {
 
   const onsetsBeatsR = useMemo(() => onsetsBeats(seqR), [seqR]);
   const onsetsBeatsL = useMemo(() => onsetsBeats(seqL), [seqL]);
+  const noteChunksR = useMemo(() => viewportChunks(layoutR.items, item => [item.leftPct / 100, (item.leftPct + item.widthPct) / 100]), [layoutR]);
+  const noteChunksL = useMemo(() => viewportChunks(layoutL.items, item => [item.leftPct / 100, (item.leftPct + item.widthPct) / 100]), [layoutL]);
+  const tickChunksR = useMemo(() => viewportChunks(onsetsBeatsR, beat => [beat / durationBeats, beat / durationBeats], 64), [onsetsBeatsR, durationBeats]);
+  const tickChunksL = useMemo(() => viewportChunks(onsetsBeatsL, beat => [beat / durationBeats, beat / durationBeats], 64), [onsetsBeatsL, durationBeats]);
 
-  const resetFeedback = useCallback(() => {
-    setTapDotsR([]);
-    setTapDotsL([]);
-    setScoreR({ perfect: 0, good: 0, bad: 0, total: 0 });
-    setScoreL({ perfect: 0, good: 0, bad: 0, total: 0 });
-    setTapOutR("—");
-    setTapOutL("—");
-    tapCycleRef.current = 0;
+  // The live feedback layer owns its DOM nodes, independently of React's editor.
+  useLayoutEffect(() => {
+    const feedback = createPlaybackFeedback(editorRef.current);
+    feedbackRef.current = feedback;
+    feedback.reset();
+    return () => { feedback.stop(); feedbackRef.current = null; };
   }, []);
 
-  const syncTapCycle = useCallback((cycle) => {
-    if (cycle < tapCycleRef.current) return false;
-    if (cycle !== tapCycleRef.current) {
-      tapCycleRef.current = cycle;
-      setTapDotsR([]);
-      setTapDotsL([]);
-    }
-    return true;
+  const resetFeedback = useCallback(() => {
+    feedbackRef.current?.reset();
   }, []);
 
   const endDrag = useCallback(() => {
@@ -455,14 +449,9 @@ export default function App() {
     }
     cancelTones(activeTonesRef.current);
     setIsPlaying(false);
-    setLedOn(false);
-    setBeatOut("—");
-    setTapOutR("—");
-    setTapOutL("—");
-    setPlayingUidR(null);
-    setPlayingUidL(null);
-    if (timelineCursorRRef.current) timelineCursorRRef.current.style.setProperty("--playhead-position", "0%");
-    if (timelineCursorLRef.current) timelineCursorLRef.current.style.setProperty("--playhead-position", "0%");
+    feedbackRef.current?.stop();
+    if (timelineCursorRRef.current) timelineCursorRRef.current.style.transform = "translate3d(0,0,0)";
+    if (timelineCursorLRef.current) timelineCursorLRef.current.style.transform = "translate3d(0,0,0)";
   }, []);
 
   useEffect(() => {
@@ -494,7 +483,7 @@ export default function App() {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       if (!AudioContext) throw new Error("Web Audio is not supported by this browser.");
       if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
-        audioCtxRef.current = new AudioContext();
+        audioCtxRef.current = new AudioContext({ latencyHint: "interactive" });
       }
       const ctx = audioCtxRef.current;
       if (ctx.state !== "running") await ctx.resume();
@@ -502,33 +491,44 @@ export default function App() {
       if (ctx.state !== "running") throw new Error("The audio context could not start.");
 
       const timeline = buildTimeline(seqR, seqL, beatsPerBar, secondsPerBeat);
+      const tapBuffers = tapSoundEnabled ? {
+        L: prepareTapSound(ctx, 330, 0.16 * vol),
+        R: prepareTapSound(ctx, 660, 0.16 * vol),
+      } : { L: null, R: null };
+      // Finish the Start commit and prepare note lookup before choosing the
+      // musical origin. Large scores must not consume the first audio beat.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (generation !== startGenerationRef.current || !isPlayingRef.current) return;
+      if (ctx.state !== "running") throw new Error("The audio context stopped before playback.");
+      resetFeedback();
+      feedbackRef.current?.bindNotes();
+      if (timelineCursorRRef.current) timelineCursorRRef.current.style.transform = "translate3d(0,0,0)";
+      if (timelineCursorLRef.current) timelineCursorLRef.current.style.transform = "translate3d(0,0,0)";
+      if (staffScrollRRef.current) staffScrollRRef.current.scrollLeft = 0;
+      if (staffScrollLRef.current) staffScrollLRef.current.scrollLeft = 0;
+      if (scrollGeometryRef.current) {
+        const geometry = scrollGeometryRef.current;
+        geometry.left = 0;
+        feedbackRef.current?.setViewport(0, geometry.width, geometry.viewport);
+      }
       const countInBeats = countInBar ? beatsPerBar : 0;
       const countDuration = countInBeats * secondsPerBeat;
-      const countOrigin = ctx.currentTime + 0.05;
-      const origin = countOrigin + countDuration;
+      const visualR = timeline.events.filter((event) => event.type === "note" && event.hand === "R");
+      const visualL = timeline.events.filter((event) => event.type === "note" && event.hand === "L");
       const countEvents = Array.from({ length: countInBeats }, (_, i) => ({
         type: "beat", offset: i * secondsPerBeat, beatNumber: i + 1, accent: i === 0,
       }));
+      const countOrigin = ctx.currentTime + 0.05;
+      const origin = countOrigin + countDuration;
       const session = {
         ...timeline, origin, countOrigin, countDuration, countEvents, countInBeats,
         cursor: { cycle: 0, index: 0 }, countCursor: { cycle: 0, index: 0 },
-        loop, vol, secondsPerBeat,
-        visualR: timeline.events.filter((event) => event.type === "note" && event.hand === "R"),
-        visualL: timeline.events.filter((event) => event.type === "note" && event.hand === "L"),
+        loop, vol, secondsPerBeat, tapBuffers, visualR, visualL,
       };
       sessionRef.current = session;
-      resetFeedback();
-      setBeatOut("—");
-      setLedOn(false);
-      setPlayingUidR(null);
-      setPlayingUidL(null);
-      if (timelineCursorRRef.current) timelineCursorRRef.current.style.setProperty("--playhead-position", "0%");
-      if (timelineCursorLRef.current) timelineCursorLRef.current.style.setProperty("--playhead-position", "0%");
-      if (staffScrollRRef.current) staffScrollRRef.current.scrollLeft = 0;
-      if (staffScrollLRef.current) staffScrollLRef.current.scrollLeft = 0;
 
       function schedulerTick() {
-        if (sessionRef.current !== session) return;
+        if (sessionRef.current !== session || ctx.state !== "running") return;
         try {
           const now = ctx.currentTime;
           if (!loop && eventAudioTime(ctx, undefined, performance.now()) >= origin + timeline.duration) {
@@ -566,93 +566,100 @@ export default function App() {
       stop();
       setPlaybackError(`Playback failed: ${error.message || error}`);
     }
-  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, resetFeedback, stop, endDrag]);
+  }, [seqR, seqL, beatsPerBar, secondsPerBeat, countInBar, loop, vol, metronome, noteSoundEnabled, tapSoundEnabled, resetFeedback, stop, endDrag]);
 
-  const handleTap = useCallback((hand, timestamp, correctionMs = 0) => {
+  const handleTap = useCallback((hand, timestamp, correctionMs = 0, receivedAt = performance.now()) => {
     const session = sessionRef.current;
     const ctx = audioCtxRef.current;
-    if (!session || !ctx || !isPlayingRef.current) return;
-    const tapTime = eventAudioTime(ctx, timestamp, performance.now(), correctionMs);
+    if (!session || !ctx || ctx.state !== "running" || !isPlayingRef.current) return;
+    // Use the event timestamp, before any presentation work. The monitor is
+    // immediate and never passes through the metronome's lookahead scheduler.
+    const tapTime = eventAudioTime(ctx, timestamp, receivedAt, correctionMs);
     try {
-      playTone(ctx, activeTonesRef.current, {
-        time: ctx.currentTime, frequency: hand === "L" ? 330 : 660, level: 0.16 * session.vol,
-        type: "triangle", attack: 0.003, release: 0.06, length: 0.07,
-      });
+      playTapSound(ctx, activeTonesRef.current, session.tapBuffers[hand]);
     } catch (error) {
       stop();
       setPlaybackError(`Playback failed: ${error.message || error}`);
       return;
     }
     const result = scoreTap(tapTime, session.origin, session.duration, session.loop, session.onsets[hand]);
-    if (!result) return;
-    const currentCycle = syncTapCycle(result.cycle);
-    const sign = result.offsetMs >= 0 ? "+" : "−";
-    const msg = `${result.verdict} (${sign}${Math.abs(result.offsetMs)}ms)`;
-    const setTapOut = hand === "L" ? setTapOutL : setTapOutR;
-    const setScore = hand === "L" ? setScoreL : setScoreR;
-    const setDots = hand === "L" ? setTapDotsL : setTapDotsR;
-    setTapOut(msg);
-    const bucket = result.verdict === "perfect" || result.verdict === "good" ? result.verdict : "bad";
-    setScore((prev) => ({ ...prev, total: prev.total + 1, [bucket]: prev[bucket] + 1 }));
-    const dot = { id: uid(), p: result.fraction, verdict: result.verdict };
-    if (currentCycle) setDots((prev) => [...prev, dot]);
-  }, [stop, syncTapCycle]);
+    if (result) feedbackRef.current?.recordTap(hand, result);
+  }, [stop]);
 
-  // The UI reads the audio clock; it never mutates the scheduler's origin.
+  // One animation frame updates two compositor transforms and the small live
+  // feedback layer. No React renders or geometry measurement on the hot path.
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-    let lastCycle = 0;
-    let previousBeat = null;
-    let previousLed = null;
-    let previousUidR = null;
-    let previousUidL = null;
-    function scrollStaff(el, fraction, wrapped) {
-      if (!el) return;
-      const max = Math.max(0, el.scrollWidth - el.clientWidth);
-      if (wrapped) { el.scrollLeft = 0; return; }
-      if (!max) return;
-      const target = el.clientWidth * 0.4;
-      const band = Math.max(10, Math.floor(el.clientWidth * 0.03));
-      const x = fraction * el.scrollWidth;
-      const visibleX = x - el.scrollLeft;
-      if (visibleX > target + band) el.scrollLeft = Math.min(max, Math.max(0, x - target - band));
-      else if (visibleX < target - band) el.scrollLeft = Math.min(max, Math.max(0, x - target + band));
-    }
-    function frame() {
+    const clock = createVisualClock();
+    let diagnosticStart = 0;
+    let diagnosticFrames = 0;
+    let previousFrame = 0;
+    let longestFrame = 0;
+    function frame(frameMs) {
       const session = sessionRef.current;
       const ctx = audioCtxRef.current;
-      if (session && ctx && isPlayingRef.current) {
+      const feedback = feedbackRef.current;
+      if (session && ctx && isPlayingRef.current && ctx.state === "running") {
         const now = eventAudioTime(ctx, undefined, performance.now());
-        const pos = playbackPosition(now, session.origin, session.duration, session.loop);
-        const elapsed = pos.started ? pos.fraction * session.duration : now - session.countOrigin;
-        const hasBeat = elapsed >= 0 && !pos.ended;
+        const rawPos = playbackPosition(now, session.origin, session.duration, session.loop);
+        const visualNow = clock.sample(now, frameMs);
+        let pos = playbackPosition(visualNow, session.origin, session.duration, session.loop);
+        // Smoothing applies only within a cycle. The first beat, count-in and
+        // loop boundaries must follow the actual output audio time.
+        if (pos.cycle !== rawPos.cycle || pos.started !== rawPos.started || pos.ended !== rawPos.ended) {
+          clock.reset();
+          clock.sample(now, frameMs);
+          pos = rawPos;
+        }
+        const elapsed = rawPos.started ? rawPos.fraction * session.duration : now - session.countOrigin;
+        const hasBeat = elapsed >= 0 && !rawPos.ended;
         const beat = hasBeat ? Math.floor(elapsed / session.secondsPerBeat) + 1 : null;
         const led = hasBeat && elapsed - (beat - 1) * session.secondsPerBeat < 0.06;
-        if (beat !== previousBeat) { setBeatOut(beat === null ? "—" : String(beat)); previousBeat = beat; }
-        if (led !== previousLed) { setLedOn(led); previousLed = led; }
-        const noteR = pos.started && !pos.ended ? currentUidAt(session.visualR, elapsed) : null;
-        const noteL = pos.started && !pos.ended ? currentUidAt(session.visualL, elapsed) : null;
-        if (noteR !== previousUidR) { setPlayingUidR(noteR); previousUidR = noteR; }
-        if (noteL !== previousUidL) { setPlayingUidL(noteL); previousUidL = noteL; }
-        const wrapped = pos.cycle !== lastCycle;
-        syncTapCycle(pos.cycle);
-        lastCycle = pos.cycle;
-        if (showPlayhead) {
-          const pct = `${pos.fraction * 100}%`;
-          if (timelineCursorRRef.current) timelineCursorRRef.current.style.setProperty("--playhead-position", pct);
-          if (timelineCursorLRef.current) timelineCursorLRef.current.style.setProperty("--playhead-position", pct);
-          scrollStaff(staffScrollLRef.current, pos.fraction, wrapped);
-          if (staffScrollRRef.current && staffScrollLRef.current) {
-            staffScrollRRef.current.scrollLeft = staffScrollLRef.current.scrollLeft;
+        feedback?.setBeat(beat, led);
+        feedback?.highlight("R", rawPos.started && !rawPos.ended ? currentUidAt(session.visualR, elapsed) : null);
+        feedback?.highlight("L", rawPos.started && !rawPos.ended ? currentUidAt(session.visualL, elapsed) : null);
+        feedback?.advanceCycle(rawPos.cycle);
+        const geometry = scrollGeometryRef.current;
+        if (showPlayhead && geometry?.width > 0) {
+          const x = cursorPosition(pos.fraction, geometry.width);
+          const transform = `translate3d(${x}px,0,0)`;
+          if (timelineCursorRRef.current) timelineCursorRRef.current.style.transform = transform;
+          if (timelineCursorLRef.current) timelineCursorLRef.current.style.transform = transform;
+          const left = followScrollPosition(pos.fraction, geometry.width, geometry.viewport);
+          feedback?.setViewport(left, geometry.width, geometry.viewport);
+          if (Math.abs(left - geometry.left) >= 0.5) {
+            geometry.left = left;
+            if (staffScrollLRef.current) staffScrollLRef.current.scrollLeft = left;
+            if (staffScrollRRef.current) staffScrollRRef.current.scrollLeft = left;
           }
+        } else if (geometry?.width > 0) {
+          feedback?.setViewport(geometry.left, geometry.width, geometry.viewport);
         }
+        feedback?.flush();
+        if (!diagnosticStart) diagnosticStart = frameMs;
+        if (previousFrame) longestFrame = Math.max(longestFrame, frameMs - previousFrame);
+        previousFrame = frameMs;
+        diagnosticFrames += 1;
+        const interval = frameMs - diagnosticStart;
+        if (interval >= 1000) {
+          const fps = Math.round(diagnosticFrames * 1000 / interval);
+          const output = Number.isFinite(ctx.baseLatency) || Number.isFinite(ctx.outputLatency)
+            ? `${(estimatedOutputLatency(ctx) * 1000).toFixed(1)} ms` : "unknown";
+          feedback?.setDiagnostics(`${fps} fps · Longest frame ${longestFrame.toFixed(1)} ms · Audio output estimate ${output}`);
+          diagnosticStart = frameMs;
+          diagnosticFrames = 0;
+          longestFrame = 0;
+        }
+      } else {
+        clock.reset();
+        diagnosticStart = diagnosticFrames = previousFrame = longestFrame = 0;
       }
       rafId = requestAnimationFrame(frame);
     }
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, showPlayhead, syncTapCycle]);
+  }, [isPlaying, showPlayhead]);
 
   useEffect(() => {
     function onKeyDown(e) {
@@ -1012,6 +1019,11 @@ export default function App() {
               </label>
 
               <label className="check">
+                <input type="checkbox" checked={tapSoundEnabled} disabled={isPlaying} onChange={(e) => setTapSoundEnabled(Boolean(e.target.checked))} />
+                Tap sound
+              </label>
+
+              <label className="check">
                 <input type="checkbox" checked={loop} disabled={isPlaying} onChange={(e) => setLoop(Boolean(e.target.checked))} />
                 Loop
               </label>
@@ -1041,7 +1053,7 @@ export default function App() {
           </div>
       </details>
 
-      <div className={`card editorCard ${panMode ? "panMode" : ""} ${isPlaying ? "isPlaying" : ""}`}>
+      <div ref={editorRef} className={`card editorCard ${panMode ? "panMode" : ""} ${isPlaying ? "isPlaying" : ""}`}>
         <div className="transportBar">
           <button type="button" className="primary" onClick={isPlaying ? stop : start}>{isPlaying ? "Stop" : "Start"}</button>
           <button type="button" onClick={clearSequence} disabled={isPlaying}>Clear</button>
@@ -1123,6 +1135,7 @@ export default function App() {
               <div className="staffTrackStack" aria-label="Right hand editor and timing bar">
                 <div className="noteStripTrackScroll staffScrollHidden" ref={staffScrollRRef} aria-label="Right hand staff scroll container">
                   <div
+                    data-live="track-R"
                     className={`noteStripTrack ${dropOverR ? "over" : ""} ${
                       dragState?.hand === "R" && dragState?.willDelete ? "trashArmed" : ""
                     }`}
@@ -1138,20 +1151,21 @@ export default function App() {
                   ) : null}
 
                   <div className="noteStripOverlayBack" aria-hidden="true">
-                    {onsetsBeatsR.map((b, i) => (
-                      <div
-                        key={`pt-onset-r-${i}`}
-                        className="timelineTick"
-                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
-                        aria-hidden="true"
-                      />
+                    {tickChunksR.map(chunk => (
+                      <div key={chunk.start} className="viewportChunk" data-viewport-group="ticks" data-start={chunk.start} data-end={chunk.end}>
+                        {chunk.items.map(b => (
+                          <div key={b} className="timelineTick" style={{ left: `${(b / durationBeats) * 100}%` }} />
+                        ))}
+                      </div>
                     ))}
                   </div>
 
-                  {layoutR.items.map((it) => (
+                  {noteChunksR.map(chunk => (
+                    <div key={chunk.items[0].uid} className="viewportChunk" data-viewport-group="notes" data-start={chunk.start} data-end={chunk.end}>
+                      {chunk.items.map((it) => (
                     <div
                       key={it.uid}
-                      className={`noteStripItem ${playingUidR === it.uid ? "playing" : ""} ${
+                      className={`noteStripItem ${
                         dragState?.uid === it.uid ? "dragging" : selectedItem?.uid === it.uid ? "chosen" : ""
                       } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
                         isRestId(it.id) ? "rest" : ""
@@ -1168,17 +1182,12 @@ export default function App() {
                         <NoteGlyph id={it.id} staff />
                       </span>
                     </div>
+                      ))}
+                    </div>
                   ))}
 
                   <div className="noteStripOverlayFront" aria-hidden="true">
-                    {tapDotsR.map((d) => (
-                      <div
-                        key={d.id}
-                        className={`timelineDot ${d.verdict}`}
-                        style={{ left: `${d.p * 100}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
+                    <div className="liveMarkers" data-live="markers-R" />
 
                     <div
                       ref={timelineCursorRRef}
@@ -1211,6 +1220,7 @@ export default function App() {
               <div className="staffTrackStack" aria-label="Left hand editor and timing bar">
                 <div className="noteStripTrackScroll staffScrollMain" ref={staffScrollLRef} aria-label="Left hand staff scroll container">
                   <div
+                    data-live="track-L"
                     className={`noteStripTrack ${dropOverL ? "over" : ""} ${
                       dragState?.hand === "L" && dragState?.willDelete ? "trashArmed" : ""
                     }`}
@@ -1226,20 +1236,21 @@ export default function App() {
                   ) : null}
 
                   <div className="noteStripOverlayBack" aria-hidden="true">
-                    {onsetsBeatsL.map((b, i) => (
-                      <div
-                        key={`pt-onset-l-${i}`}
-                        className="timelineTick"
-                        style={{ left: `${durationBeats > 0 ? (b / durationBeats) * 100 : 0}%` }}
-                        aria-hidden="true"
-                      />
+                    {tickChunksL.map(chunk => (
+                      <div key={chunk.start} className="viewportChunk" data-viewport-group="ticks" data-start={chunk.start} data-end={chunk.end}>
+                        {chunk.items.map(b => (
+                          <div key={b} className="timelineTick" style={{ left: `${(b / durationBeats) * 100}%` }} />
+                        ))}
+                      </div>
                     ))}
                   </div>
 
-                  {layoutL.items.map((it) => (
+                  {noteChunksL.map(chunk => (
+                    <div key={chunk.items[0].uid} className="viewportChunk" data-viewport-group="notes" data-start={chunk.start} data-end={chunk.end}>
+                      {chunk.items.map((it) => (
                     <div
                       key={it.uid}
-                      className={`noteStripItem ${playingUidL === it.uid ? "playing" : ""} ${
+                      className={`noteStripItem ${
                         dragState?.uid === it.uid ? "dragging" : selectedItem?.uid === it.uid ? "chosen" : ""
                       } ${dragState?.uid === it.uid && dragState?.willDelete ? "deleting" : ""} ${
                         isRestId(it.id) ? "rest" : ""
@@ -1256,17 +1267,12 @@ export default function App() {
                         <NoteGlyph id={it.id} staff />
                       </span>
                     </div>
+                      ))}
+                    </div>
                   ))}
 
                   <div className="noteStripOverlayFront" aria-hidden="true">
-                    {tapDotsL.map((d) => (
-                      <div
-                        key={d.id}
-                        className={`timelineDot ${d.verdict}`}
-                        style={{ left: `${d.p * 100}%` }}
-                        aria-hidden="true"
-                      />
-                    ))}
+                    <div className="liveMarkers" data-live="markers-L" />
 
                     <div
                       ref={timelineCursorLRef}
@@ -1290,19 +1296,19 @@ export default function App() {
         <div className="practicePads" aria-label="Touch rhythm pads">
           {[["L", "LH (T)"], ["R", "RH (N)"]].map(([hand, label]) => <button key={hand} type="button" className="tapPad" disabled={!isPlaying}
             onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); handleTap(hand, event.timeStamp); }}
-            onClick={event => { if (event.detail === 0) handleTap(hand, event.timeStamp); }}>{label}<span>{hand === "L" ? tapOutL : tapOutR}</span></button>)}
+            onClick={event => { if (event.detail === 0) handleTap(hand, event.timeStamp); }}>{label}<span data-live={`pad-${hand}`} /></button>)}
         </div>
               <div className="meter">
-                <div className={`led ${ledOn ? "on" : ""}`} aria-label="Visual pulse" />
+                <div className="led" data-live="led" aria-label="Visual pulse" />
                 <div className="readout" aria-label="Live readouts">
                   <span className="pill">
-                    Beat <b>{beatOut}</b>
+                    Beat <b data-live="beat" />
                   </span>
                   <span className="pill">
-                    Tap LH (T) <b>{tapOutL}</b>
+                    Tap LH (T) <b data-live="tap-L" />
                   </span>
                   <span className="pill">
-                    Tap RH (N) <b>{tapOutR}</b>
+                    Tap RH (N) <b data-live="tap-R" />
                   </span>
                 </div>
               </div>
@@ -1330,20 +1336,25 @@ export default function App() {
           <span className="kbd">N</span> = Tap RH
         </div>
 
+        <details className="timingDiagnostics">
+          <summary>Timing diagnostics</summary>
+          <div className="hint" data-live="diagnostics" />
+          <div className="hint">Audio output latency is a browser estimate, not the full keyboard-to-speaker delay. Disable Tap sound if your keyboard produces its own audio.</div>
+        </details>
         <div className="hint">Accuracy is calculated from recorded taps, not missed notes. MIDI note-on events count as individual taps.</div>
         <div className="handStatsPanel" aria-label="Hand statistics">
           <div className="handScore" aria-label="Right hand statistics">
-            <div className="handScoreTitle">RH · {scoreR.total} taps</div>
-            <div className="handScoreLine">Perfect {scoreR.total ? Math.round((scoreR.perfect / scoreR.total) * 100) : 0}%</div>
-            <div className="handScoreLine">Good {scoreR.total ? Math.round((scoreR.good / scoreR.total) * 100) : 0}%</div>
-            <div className="handScoreLine">Bad {scoreR.total ? Math.round((scoreR.bad / scoreR.total) * 100) : 0}%</div>
+            <div className="handScoreTitle" data-live="total-R" />
+            <div className="handScoreLine" data-live="perfect-R" />
+            <div className="handScoreLine" data-live="good-R" />
+            <div className="handScoreLine" data-live="bad-R" />
           </div>
 
           <div className="handScore" aria-label="Left hand statistics">
-            <div className="handScoreTitle">LH · {scoreL.total} taps</div>
-            <div className="handScoreLine">Perfect {scoreL.total ? Math.round((scoreL.perfect / scoreL.total) * 100) : 0}%</div>
-            <div className="handScoreLine">Good {scoreL.total ? Math.round((scoreL.good / scoreL.total) * 100) : 0}%</div>
-            <div className="handScoreLine">Bad {scoreL.total ? Math.round((scoreL.bad / scoreL.total) * 100) : 0}%</div>
+            <div className="handScoreTitle" data-live="total-L" />
+            <div className="handScoreLine" data-live="perfect-L" />
+            <div className="handScoreLine" data-live="good-L" />
+            <div className="handScoreLine" data-live="bad-L" />
           </div>
         </div>
       </div>

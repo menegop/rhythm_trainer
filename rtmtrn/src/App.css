@@ -1155,3 +1155,34 @@ button:disabled {
   .editorCard .noteGlyph, .editorCard .noteGlyph .musicGlyph { height: 30px; }
   .editorCard .tapPad { min-height: 56px !important; }
 }
+
+/* v6: animate only the narrow cursor, not the full staff layout. */
+.timelineCursor {
+  left: 0;
+  transform: translate3d(0,0,0);
+  box-shadow: none;
+}
+.editorCard.isPlaying .timelineCursor { will-change: transform; }
+.liveMarkers { position: absolute; inset: 0; pointer-events: none; }
+/* Keep diagnostic readouts from shifting the entire score as values change. */
+.midiActivity:not([hidden]) {
+  flex: 1 0 100%;
+  min-height: 1.4em;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.midiActivity[hidden] { display: none; }
+.timingDiagnostics { font-size: 12px; color: var(--muted); }
+.timingDiagnostics summary { cursor: pointer; }
+.timingDiagnostics [data-live="diagnostics"] { font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.editorCard.isPlaying .led.on { box-shadow: none; }
+.editorCard.isPlaying .tapPad span, .editorCard.isPlaying .readout b { font-variant-numeric: tabular-nums; }
+/* Chunk wrappers preserve the existing absolute note coordinates. Only
+   playback changes their visibility; the full editor is restored on Stop. */
+.viewportChunk { position: absolute; inset: 0; pointer-events: none; }
+.viewportChunk[hidden] { display: none; }
+.viewportChunk .noteStripItem { pointer-events: auto; }
+.editorCard.panMode .viewportChunk .noteStripItem,
+.editorCard.isPlaying .viewportChunk .noteStripItem { pointer-events: none; }

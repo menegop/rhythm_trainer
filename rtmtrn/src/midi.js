@@ -63,19 +63,33 @@ export function watchMidiInputs(access, onNote, onInputs, onError = () => {}) {
   };
 }
 
-// Map a DOM/MIDI timestamp (performance clock, milliseconds) onto the audio
-// clock. Output timestamps account for the difference between rendering and
-// hearing a beat. Fallback works on browsers without this method.
+// DOM and Web MIDI events use the performance clock. Do not substitute
+// callback arrival time for a valid timestamp, even if dispatch was delayed.
+function validTimestamp(timestamp, now) {
+  return Number.isFinite(timestamp) && timestamp > 0 && timestamp <= now + 5;
+}
+export function eventDispatchDelayMs(timestamp, now) {
+  return validTimestamp(timestamp, now) ? Math.max(0, now - timestamp) : null;
+}
+
+export function estimatedOutputLatency(context) {
+  const base = context.baseLatency;
+  const output = context.outputLatency;
+  return (Number.isFinite(base) && base >= 0 ? base : 0) + (Number.isFinite(output) && output >= 0 ? output : 0);
+}
+
+// Map an input timestamp to the audio output clock, not the render-ahead
+// clock. The fallback subtracts reported audio latency where available.
 export function eventAudioTime(context, timestamp, now, correctionMs = 0) {
   const current = context.currentTime;
-  const eventTime = Number.isFinite(timestamp) && timestamp > 0 && timestamp <= now + 5 && timestamp >= now - 1000 ? timestamp : now;
-  let time = current - Math.max(0, now - eventTime) / 1000;
+  const eventTime = validTimestamp(timestamp, now) ? Math.min(timestamp, now) : now;
+  const correction = (Number.isFinite(correctionMs) ? correctionMs : 0) / 1000;
   if (typeof context.getOutputTimestamp === "function") {
     const output = context.getOutputTimestamp();
     if (Number.isFinite(output?.contextTime) && Number.isFinite(output?.performanceTime) &&
         output.performanceTime > 0 && Math.abs(now - output.performanceTime) < 1000) {
-      time = Math.min(current, output.contextTime + (eventTime - output.performanceTime) / 1000);
+      return Math.min(current, output.contextTime + (eventTime - output.performanceTime) / 1000) - correction;
     }
   }
-  return time - (Number.isFinite(correctionMs) ? correctionMs : 0) / 1000;
+  return current - estimatedOutputLatency(context) - (now - eventTime) / 1000 - correction;
 }

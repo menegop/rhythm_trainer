@@ -17,7 +17,7 @@ export function playTone(ctx, active, { time, frequency, level, type, attack, re
   const dispose = () => {
     active.delete(voice);
     oscillator.disconnect();
-    gain.disconnect();
+    gain?.disconnect();
   };
   oscillator.onended = dispose;
   try {
@@ -34,7 +34,41 @@ export function cancelTones(active) {
     oscillator.onended = null;
     try { oscillator.stop(); } catch { /* Already stopped. */ }
     oscillator.disconnect();
-    gain.disconnect();
+    gain?.disconnect();
   }
   active.clear();
+}
+
+// Prepare the short monitoring sound before playback. MIDI note-on now needs
+// only one buffer source, with no oscillator/gain creation or envelope setup.
+export function prepareTapSound(ctx, frequency, level) {
+  if (!(level > 0)) return null;
+  const length = 0.07;
+  const attack = 0.001;
+  const sampleRate = ctx.sampleRate;
+  const buffer = ctx.createBuffer(1, Math.ceil(length * sampleRate), sampleRate);
+  const samples = buffer.getChannelData(0);
+  const floor = Math.min(0.0001, level / 2);
+  for (let i = 0; i < samples.length; i += 1) {
+    const t = i / sampleRate;
+    const envelope = t < attack ? floor * Math.pow(level / floor, t / attack)
+      : t < 0.06 ? level * Math.pow(floor / level, (t - attack) / (0.06 - attack))
+        : floor * Math.max(0, (length - t) / 0.01);
+    const triangle = 2 / Math.PI * Math.asin(Math.sin(2 * Math.PI * frequency * t));
+    samples[i] = envelope * triangle;
+  }
+  return buffer;
+}
+
+export function playTapSound(ctx, active, buffer) {
+  if (!buffer || ctx.state !== "running") return;
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  // Keep the existing cancellation contract; this voice has no gain node.
+  const voice = { oscillator: source, gain: null };
+  active.add(voice);
+  const dispose = () => { active.delete(voice); source.disconnect(); };
+  source.onended = dispose;
+  try { source.start(); } catch (error) { dispose(); throw error; }
 }

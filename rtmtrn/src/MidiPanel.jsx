@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { listMidiInputs, midiHand, midiNoteName, watchMidiInputs } from "./midi.js";
+import { listMidiInputs, midiHand, midiNoteName, watchMidiInputs, eventDispatchDelayMs } from "./midi.js";
 
 export default function MidiPanel({ onTap, isPlaying }) {
   const [access, setAccess] = useState(null);
@@ -10,7 +10,10 @@ export default function MidiPanel({ onTap, isPlaying }) {
   const [mode, setMode] = useState("split");
   const [split, setSplit] = useState(60);
   const [offset, setOffset] = useState(0);
-  const [last, setLast] = useState(null);
+  const activityRef = useRef(null);
+  const activityFrame = useRef(0);
+  const pendingActivity = useRef(null);
+  const peakDispatch = useRef(0);
   const request = useRef(0);
   const configuration = useRef(null);
   const learning = useRef(false);
@@ -18,23 +21,50 @@ export default function MidiPanel({ onTap, isPlaying }) {
   useLayoutEffect(() => {
     configuration.current = { device, mode, split, offset, onTap, isPlaying };
   }, [device, mode, split, offset, onTap, isPlaying]);
-  useEffect(() => () => { request.current += 1; }, []);
+  useEffect(() => () => { request.current += 1; cancelAnimationFrame(activityFrame.current); activityFrame.current = 0; }, []);
+
+  const clearActivity = useCallback(() => {
+    cancelAnimationFrame(activityFrame.current);
+    activityFrame.current = 0;
+    pendingActivity.current = null;
+    peakDispatch.current = 0;
+    if (activityRef.current) activityRef.current.textContent = "Waiting for MIDI notes…";
+  }, []);
+
+  const publishActivity = useCallback((message, hand, receivedAt) => {
+    const dispatch = eventDispatchDelayMs(message.timestamp, receivedAt);
+    if (dispatch !== null) peakDispatch.current = Math.max(peakDispatch.current, dispatch);
+    pendingActivity.current = { message, hand, dispatch };
+    if (activityFrame.current) return;
+    activityFrame.current = requestAnimationFrame(() => {
+      activityFrame.current = 0;
+      const last = pendingActivity.current;
+      if (!last || !activityRef.current) return;
+      const { note, channel, velocity } = last.message;
+      const label = last.hand === "split" ? "Split set" : last.hand ? `${last.hand}H` : "Ignored";
+      const delay = last.dispatch === null ? "unknown" : `${last.dispatch.toFixed(1)} ms`;
+      const value = `${midiNoteName(note)} (${note}) · Ch ${channel} · Vel ${velocity} · ${label} · MIDI dispatch ${delay} (peak ${peakDispatch.current.toFixed(1)} ms)`;
+      activityRef.current.textContent = value;
+      activityRef.current.title = value;
+    });
+  }, []);
 
   const receive = useCallback(message => {
+    const receivedAt = performance.now();
     const config = configuration.current;
     if (!config || (config.device !== "all" && config.device !== message.inputId)) return;
     if (learning.current && !config.isPlaying) {
       learning.current = false;
       setLearnSplit(false);
       setSplit(message.note);
-      setLast({ ...message, hand: "split" });
+      publishActivity(message, "split", receivedAt);
       return;
     }
     const hand = midiHand(message, config.mode, config.split);
-    // Score every strike, even if React batches the diagnostic readout updates.
-    if (hand) config.onTap(hand, message.timestamp, config.offset);
-    setLast({ ...message, hand });
-  }, []);
+    // Score every strike synchronously; only the diagnostic paint is batched.
+    if (hand) config.onTap(hand, message.timestamp, config.offset, receivedAt);
+    publishActivity(message, hand, receivedAt);
+  }, [publishActivity]);
 
   useEffect(() => {
     if (!access) return;
@@ -55,7 +85,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
       if (generation !== request.current) return;
       setInputs(listMidiInputs(next));
       setAccess(next);
-      setLast(null);
+      clearActivity();
     } catch (reason) {
       if (generation === request.current) setError(`MIDI access failed: ${reason.message || reason}. Check the site's MIDI permission.`);
     } finally {
@@ -71,7 +101,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
       if (typeof port.close === "function") Promise.resolve(port.close()).catch(() => {});
     }
     setInputs([]);
-    setLast(null);
+    clearActivity();
     setError("");
     setConnecting(false);
     learning.current = false;
@@ -87,7 +117,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
         {connecting ? "Connecting…" : access ? "Disconnect MIDI" : "Connect MIDI"}
       </button>
       <span className={`midiStatus ${activeInputs.length ? "ready" : ""}`} role="status">{status}</span>
-      {last && <span className="midiActivity" aria-label="Last MIDI note">{midiNoteName(last.note)} ({last.note}) · Ch {last.channel} · Vel {last.velocity} · {last.hand === "split" ? "Split set" : last.hand ? `${last.hand}H` : "Ignored"}</span>}
+      <span ref={activityRef} className="midiActivity" aria-label="Last MIDI note" hidden={!access} />
     </div>
     {!supported && <div className="hint">MIDI requires HTTPS and a supported browser. Safari on iPad does not provide native Web MIDI.</div>}
     {error && <div className="midiError" role="alert">{error}</div>}
@@ -108,7 +138,7 @@ export default function MidiPanel({ onTap, isPlaying }) {
             <button type="button" disabled={isPlaying || !activeInputs.length} onClick={() => { learning.current = !learning.current; setLearnSplit(learning.current); }}>{learnSplit && !isPlaying ? "Press a MIDI key… (cancel)" : "Learn split"}</button></div>}
           <label>MIDI timing correction: {offset > 0 ? "+" : ""}{offset} ms<input type="range" min="-200" max="200" step="5" disabled={isPlaying} value={offset} onChange={event => setOffset(Number(event.target.value))} /></label>
         </div>
-        <div className="hint">Positive timing correction subtracts delay from recorded taps. Note-off, pedals and MIDI clock are ignored.</div>
+        <div className="hint">Positive timing correction subtracts delay from recorded taps. MIDI dispatch measures browser event delivery only (not the hardware/audio delay). Note-off, pedals and MIDI clock are ignored.</div>
       </details>
     </>}
   </section>;
